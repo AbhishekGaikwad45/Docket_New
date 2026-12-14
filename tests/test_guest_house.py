@@ -1765,6 +1765,137 @@ def test_site_scoped_approvals_and_visit_purposes(app):
     assert "Waiting for you (1)" in jgd_after
 
 
+def test_site_admin_split_isolation(app):
+    """Per-site admins see and manage only their own site; master 'admin' handles all sites."""
+    from core.models import Site
+    from modules.guest_house.models import GuestHouse
+
+    with app.app_context():
+        jgd = Site.query.filter_by(code="5110").one()
+        dhr = Site.query.filter_by(code="5130").one()
+        jgd_id, dhr_id = jgd.id, dhr.id
+
+        # Add a Dharamtar employee, a Dharamtar Guest House, and a Dharamtar request
+        db.session.add(Employee(
+            employee_id="DHR001", name="Dharamtar Worker", designation="Engineer",
+            department="OPERATIONS", email="dhr001@example.com", site_id=dhr_id,
+            source="manual", status="Active",
+        ))
+        db.session.add(GuestHouse(name="Dharamtar Guest House", location="Dharamtar", site_id=dhr_id))
+        db.session.commit()
+
+    submit(as_user(app.test_client(), "1005"), guests=1, need_hotel="0", need_guest_house="1", visit_type="Audit")
+    req_jgd = latest()
+    submit(as_user(app.test_client(), "DHR001"), guests=1, need_hotel="0", need_guest_house="1", visit_type="Audit")
+    req_dhr = latest()
+
+    # 1. Dharamtar admin signs in with password admin123
+    c_dhr = app.test_client()
+    r = c_dhr.post("/login/password", data={"username": "admin_dharamtar", "password": "admin123"}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["Location"].endswith("/")
+
+    # Locked to Dharamtar; cannot switch to Jaigarh
+    assert c_dhr.post(f"/switch-site/{jgd_id}").status_code == 403
+    assert c_dhr.get("/admin/sites").status_code == 403
+    assert c_dhr.get("/admin/sync").status_code == 403
+
+    # Employees list shows ONLY Dharamtar employees (never Jaigarh or superadmin 'admin')
+    dhr_emp_html = c_dhr.get("/admin/employees").get_data(as_text=True).split("<main", 1)[1]
+    assert "Dharamtar Worker" in dhr_emp_html
+    assert "Amit Patil" not in dhr_emp_html
+    assert '"/admin/employees/admin"' not in dhr_emp_html
+    assert "super admin" not in dhr_emp_html
+    assert "All sites" not in dhr_emp_html
+
+    # Direct access to Jaigarh filter/employee/impersonation/request is forbidden
+    assert c_dhr.get(f"/admin/employees?site={jgd_id}").status_code == 403
+    assert c_dhr.get("/admin/employees/1005").status_code == 403
+    assert c_dhr.get("/admin/employees/admin").status_code == 403
+    assert c_dhr.post("/admin/employees/1005/impersonate").status_code == 403
+    assert c_dhr.get("/people/1005").status_code == 403
+    assert c_dhr.get(f"/apps/guest_house/requests/{req_jgd.id}").status_code == 403
+
+    # Can edit/create Dharamtar employees, and cannot escalate superadmin/site_admin flags
+    edit_res = c_dhr.post("/admin/employees/DHR001", data={
+        "name": "Dharamtar Worker Updated",
+        "status": "Active",
+        "site_id": str(dhr_id),
+        "has_site_ids": "1",
+        "site_ids": [str(dhr_id), str(jgd_id)],
+        "is_superadmin": "1",
+        "is_site_admin": "1",
+    }, follow_redirects=False)
+    assert edit_res.status_code == 302
+    with app.app_context():
+        dhr_emp = db.session.get(Employee, "DHR001")
+        assert dhr_emp.name == "Dharamtar Worker Updated"
+        assert dhr_emp.is_superadmin is False
+        assert dhr_emp.is_site_admin is False
+        assert dhr_emp.belongs_to_site(jgd_id) is False
+
+    # Guest house views show ONLY Dharamtar data
+    desk_html = c_dhr.get("/apps/guest_house/desk?tab=all").get_data(as_text=True)
+    assert req_dhr.req_no in desk_html
+    assert req_jgd.req_no not in desk_html
+    gh_master_html = c_dhr.get("/apps/guest_house/masters/guest-houses").get_data(as_text=True)
+    assert "Dharamtar Guest House" in gh_master_html
+    assert "Jaigarh Guest House" not in gh_master_html
+
+    # Can access admin/apps config for Dharamtar without superadmin privileges
+    assert c_dhr.get("/admin/apps").status_code == 200
+    assert c_dhr.get("/admin/apps/guest_house?tab=approvals").status_code == 200
+
+    # 2. Jaigarh admin signs in with password admin123 and sees ONLY Jaigarh
+    c_jgd = app.test_client()
+    assert c_jgd.post("/login/password", data={"username": "admin_jaigarh", "password": "admin123"}).status_code == 302
+    assert c_jgd.post(f"/switch-site/{dhr_id}").status_code == 403
+    assert c_jgd.get("/admin/employees/DHR001").status_code == 403
+    assert c_jgd.get(f"/apps/guest_house/requests/{req_dhr.id}").status_code == 403
+    jgd_emp_html = c_jgd.get("/admin/employees").get_data(as_text=True)
+    assert "Amit Patil" in jgd_emp_html
+    assert "Dharamtar Worker" not in jgd_emp_html
+
+    # 3. Master Super Admin handles ALL sites and new site creation provisions its site admin
+    c_master = app.test_client()
+    assert c_master.post("/login/password", data={"username": "admin", "password": "admin123"}).status_code == 302
+    assert c_master.get("/admin/sites").status_code == 200
+    assert "admin_jaigarh" in c_master.get("/admin/sites").get_data(as_text=True)
+    assert c_master.post("/admin/sites", data={"action": "create", "code": "5140", "name": "JSW Dolvi"}).status_code == 302
+    with app.app_context():
+        dolvi_admin = db.session.get(Employee, "admin_dolvi")
+        assert dolvi_admin is not None
+        assert dolvi_admin.is_site_admin is True
+        assert dolvi_admin.is_superadmin is False
+        assert dolvi_admin.check_password("admin123")
+    assert c_master.post(f"/switch-site/{dhr_id}").status_code == 302
+    assert c_master.get(f"/apps/guest_house/requests/{req_dhr.id}").status_code == 200
+    assert c_master.post(f"/switch-site/{jgd_id}").status_code == 302
+    assert c_master.get(f"/apps/guest_house/requests/{req_jgd.id}").status_code == 200
+
+
+def test_long_stay_over_5_days_copy_controls(app):
+    """Request form exposes automatic (>5 days stay) and manual Day 1 -> All Days copy for vehicle & food."""
+    c = as_user(app.test_client(), "1005")
+    html = c.get("/apps/guest_house/requests/new").get_data(as_text=True)
+    for snippet in (
+        "actualDates.length > 5",
+        "isLongStay",
+        "copyKindDay1ToAllDays",
+        "handleDayEditPropagation",
+        "data-auto-copy-v",
+        "data-auto-copy-f",
+        "data-copy-v-days",
+        "data-copy-f-days",
+        "data-v-pickup-time",
+        "data-v-drop-time",
+        "_renderOptionalTimeRow",
+    ):
+        assert snippet in html
+
+
+
+
 
 
 

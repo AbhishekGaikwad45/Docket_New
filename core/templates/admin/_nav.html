@@ -2,8 +2,10 @@
   <h1>{{ heading }}</h1></div>{{ caller() if caller else '' }}</div>
 <nav class="tabs">
   <a href="{{ url_for('admin.index') }}" class="{{ 'on' if active == 'index' }}">Overview</a>
-  {% if current_user.is_superadmin %}
+  {% if current_user.is_superadmin or current_user.is_site_admin %}
   <a href="{{ url_for('admin.employees') }}" class="{{ 'on' if active == 'employees' }}">Employees</a>
+  {% endif %}
+  {% if current_user.is_superadmin %}
   <a href="{{ url_for('admin.sites_page') }}" class="{{ 'on' if active == 'sites' }}">Sites</a>
   <a href="{{ url_for('admin.sync_page') }}" class="{{ 'on' if active == 'sync' }}">Sync / Import</a>
   {% endif %}

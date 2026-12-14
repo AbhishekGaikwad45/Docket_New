@@ -1,6 +1,6 @@
 """Demo data: `flask seed-demo`. Fictional people; safe to run more than once."""
 from core.db import db
-from core.models import AppGrant, ApprovalNode, Employee, Site
+from core.models import AppGrant, ApprovalNode, Employee, Site, ensure_site_admin_account
 PEOPLE = [
     # id, name, designation, department, manager
     ("1001", "Arjun Mehta", "Unit Head", "Management", None),
@@ -48,7 +48,7 @@ def seed():
         db.session.add(site_dhr)
     db.session.flush()
 
-    if Employee.query.filter(Employee.employee_id != "admin").count():
+    if Employee.query.filter(Employee.employee_id != "admin", Employee.is_site_admin.is_(False)).count():
         print("Employees already exist - skipping people.")
     else:
         for emp_id, name, desig, dept, mgr in PEOPLE:
@@ -63,6 +63,8 @@ def seed():
     if not admin.password_hash:
         admin.set_password("admin123")
     db.session.add(admin)
+    for site in (site_jgd, site_dhr):
+        ensure_site_admin_account(site)
 
     for perm, kind, value in [("use", "all", ""), ("desk", "employee", "1003"), ("desk", "employee", "1004"),
                               ("masters", "employee", "1004"), ("reports", "employee", "1003"),

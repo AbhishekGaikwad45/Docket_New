@@ -37,15 +37,23 @@ def init_app(app):
         if g.user is not None:
             from core.models import Site
             active_sid = session.get("active_site_id")
-            if active_sid:
+            if not g.user.is_superadmin:
+                from core.access import user_switchable_sites
+                allowed_sites = user_switchable_sites(g.user)
+                allowed_ids = {s.id for s in allowed_sites}
+                fallback_site = (
+                    g.user.site if (g.user.site and g.user.site.is_active and (not allowed_ids or g.user.site.id in allowed_ids))
+                    else (allowed_sites[0] if allowed_sites else Site.query.filter_by(is_active=True).first())
+                )
+                g.site = db.session.get(Site, active_sid) if active_sid else None
+                if not g.site or not g.site.is_active or (allowed_ids and g.site.id not in allowed_ids):
+                    g.site = fallback_site
+                    if active_sid:
+                        session.pop("active_site_id", None)
+            elif active_sid:
                 g.site = db.session.get(Site, active_sid)
                 if not g.site or not g.site.is_active:
                     g.site = g.user.site or Site.query.filter_by(is_active=True).first()
-                elif not g.user.is_superadmin:
-                    from core.access import user_switchable_sites
-                    allowed = {s.id for s in user_switchable_sites(g.user)}
-                    if allowed and g.site.id not in allowed:
-                        g.site = g.user.site or Site.query.filter_by(is_active=True).first()
             else:
                 g.site = g.user.site or Site.query.filter_by(is_active=True).first()
             g.site_id = g.site.id if g.site else None
@@ -90,7 +98,9 @@ def init_app(app):
                 "unread_count": lambda: unread(user).count() if user else 0,
                 "recent_notes": lambda: Notification.query.filter_by(employee_id=user.employee_id)
                 .order_by(Notification.id.desc()).limit(8).all() if user else [],
-                "app_admin_anywhere": lambda: bool(user) and any(can(user, c, "admin") for c in APPS)}
+                "app_admin_anywhere": lambda: bool(user) and (
+                    user.is_superadmin or user.is_site_admin or any(can(user, c, "admin") for c in APPS)
+                )}
 
     @app.errorhandler(403)
     def _forbidden(err):
@@ -103,6 +113,16 @@ def superadmin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not g.user.is_superadmin:
+            abort(403)
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def site_admin_required(view):
+    """Allow global superadmins and site-scoped admins."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not (g.user.is_superadmin or g.user.is_site_admin):
             abort(403)
         return view(*args, **kwargs)
     return wrapped

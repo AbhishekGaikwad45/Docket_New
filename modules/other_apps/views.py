@@ -147,10 +147,15 @@ def _handle_access_post(site_id):
     action = request.form.get("action")
     emp_id = (request.values.get("employee_id") or "").strip()
     selected_emp = db.session.get(Employee, emp_id) if emp_id else None
+    if selected_emp and site_id and not g.user.is_superadmin and not selected_emp.belongs_to_site(site_id):
+        selected_emp = None
 
     if action == "save_emp" and site_id:
         if not selected_emp:
             flash("Select a valid employee first.", "error")
+            return False, None
+        if not g.user.is_superadmin and not selected_emp.belongs_to_site(site_id):
+            flash("Employee does not belong to this site.", "error")
             return False, None
         picked_ids = {int(x) for x in request.form.getlist("app_ids") if str(x).isdigit()}
         _sync_employee_app_grants(selected_emp.employee_id, site_id, picked_ids)
@@ -182,6 +187,8 @@ def _handle_access_post(site_id):
     if action == "remove_grant":
         gr = db.session.get(ExternalAppGrant, request.form.get("grant_id", type=int) or 0)
         if gr:
+            if not g.user.is_superadmin and site_id and gr.external_app and gr.external_app.site_id != site_id:
+                abort(403)
             db.session.delete(gr)
             db.session.commit()
             flash("Access removed.", "success")
@@ -197,6 +204,8 @@ def _access_context(site_id, emp_id=""):
                  .order_by(ExternalApp.sort_order, ExternalApp.name)
                  .all()) if site_id else []
     selected_emp = db.session.get(Employee, emp_id) if emp_id else None
+    if selected_emp and site_id and not g.user.is_superadmin and not selected_emp.belongs_to_site(site_id):
+        selected_emp = None
 
     site_app_ids = [a.id for a in site_apps]
     all_grants = (ExternalAppGrant.query

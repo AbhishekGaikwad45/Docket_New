@@ -6,7 +6,7 @@
   <div class="stat accent"><div class="k">Active employees</div><div class="v">{{ stats.employees }}</div></div>
   <div class="stat accent"><div class="k">Departments</div><div class="v">{{ stats.departments }}</div><div class="s">from the employee master</div></div>
   <div class="stat accent"><div class="k">No reporting manager</div><div class="v">{{ stats.no_manager }}</div>
-    {% if current_user.is_superadmin %}<div class="s"><a href="{{ url_for('admin.employees', no_manager=1) }}">review</a></div>{% endif %}</div>
+    {% if current_user.is_superadmin or current_user.is_site_admin %}<div class="s"><a href="{{ url_for('admin.employees', no_manager=1) }}">review</a></div>{% endif %}</div>
   <div class="stat accent"><div class="k">No email (can't sign in)</div><div class="v">{{ stats.no_email }}</div></div>
 </div>
 <div class="card" style="margin-top:18px">

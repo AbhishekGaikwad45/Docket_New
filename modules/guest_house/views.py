@@ -219,7 +219,12 @@ def _num(value):
 
 
 def _get(req_id):
-    return db.session.get(GuestRequest, req_id) or abort(404)
+    req = db.session.get(GuestRequest, req_id) or abort(404)
+    sid = _req_site_id(req)
+    if not g.user.is_superadmin and g.get("site_id") and sid and sid != g.site_id:
+        if req.applicant_id != g.user.employee_id:
+            abort(403)
+    return req
 
 
 def _req_site_id(req):
@@ -2012,7 +2017,7 @@ def _missing_for_finalize(req):
 @P("desk")
 def guest_status(guest_id, action):
     guest = db.session.get(Guest, guest_id) or abort(404)
-    req = guest.request
+    req = _get(guest.request_id)
     if req.status != "arranged":
         flash("Confirm the arrangement before checking guests in.", "error")
     elif action == "check-in" and not guest.checked_in_at:

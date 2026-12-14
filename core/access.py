@@ -12,7 +12,7 @@ def permissions_of(emp, app_code, site_id=None):
     cache = g.setdefault("_perm_cache", {})
     key = (emp.employee_id, app_code, sid)
     if key not in cache:
-        if emp.is_superadmin:
+        if emp.is_superadmin or (emp.is_site_admin and (sid is None or emp.belongs_to_site(sid))):
             perms = set(APPS[app_code].all_permissions)
         else:
             q = AppGrant.query.filter_by(app_code=app_code)

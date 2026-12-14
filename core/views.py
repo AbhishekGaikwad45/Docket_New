@@ -89,7 +89,7 @@ def search_employees():
         or_(Employee.name.ilike(like), Employee.employee_id.ilike(like),
             Employee.designation.ilike(like), Employee.department.ilike(like)),
     )
-    if g.get("site_id") and not request.args.get("all_sites"):
+    if g.get("site_id") and not (request.args.get("all_sites") and g.user.is_superadmin):
         query = query.filter(emp_in_site(g.site_id))
     people = query.order_by(Employee.name).limit(15).all()
     return jsonify([p.to_brief() for p in people])
@@ -98,7 +98,18 @@ def search_employees():
 @bp.get("/people/<emp_id>")
 def person(emp_id):
     emp = db.session.get(Employee, emp_id) or abort(404)
-    reports = Employee.query.filter_by(reporting_manager_id=emp.employee_id, status="Active").order_by(Employee.name).all()
+    if (
+        not g.user.is_superadmin
+        and emp.employee_id != g.user.employee_id
+        and g.get("site_id")
+        and not emp.belongs_to_site(g.site_id)
+        and (emp.site_id is not None or bool(emp.sites))
+    ):
+        abort(403)
+    reports_q = Employee.query.filter_by(reporting_manager_id=emp.employee_id, status="Active")
+    if not g.user.is_superadmin and g.get("site_id"):
+        reports_q = reports_q.filter(emp_in_site(g.site_id))
+    reports = reports_q.order_by(Employee.name).all()
     return render_template("person.html", emp=emp, reports=reports)
 
 
