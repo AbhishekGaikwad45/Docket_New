@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }}{% endblock %}
+{% block main_class %}embed-page{% endblock %}
+{% block body %}
+<div class="embed-frame-wrap">
+  <iframe id="extAppFrame"
+          class="embed-frame"
+          src="{{ item.launch_url }}"
+          title="{{ item.name }}"
+          referrerpolicy="no-referrer-when-downgrade"
+          allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+</div>
+{% endblock %}

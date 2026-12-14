@@ -26,7 +26,7 @@ def home():
     # Red counts = things to act on + unread updates ("approval needed" notes are already counted as tasks).
     badges = {app.code: (app.badge(g.user) if app.badge else 0) + unread(g.user, app.code).filter_by(kind="update").count()
               for app in apps}
-    tasks_badge = len(approvals.pending_for(g.user)) + unread(g.user).filter_by(kind="update").count()
+    tasks_badge = len(approvals.pending_for(g.user, site_id=g.get("site_id"))) + unread(g.user).filter_by(kind="update").count()
     return render_template("home.html", apps=apps, ext_apps=ext_apps, badges=badges, task_count=tasks_badge,
                            banner=current_app.config["BANNER_TEXT"], banner_url=current_app.config["BANNER_URL"])
 
@@ -45,7 +45,7 @@ def tasks():
     """Requests & Tasks: approvals waiting on me, my own requests, and updates."""
     tab = request.args.get("tab", "pending")
     pending = []
-    for task in approvals.pending_for(g.user):
+    for task in approvals.pending_for(g.user, site_id=g.get("site_id")):
         app = APPS.get(task.app_code)
         record = app.approval_record(task.ref_id) if app and app.approval_record else None
         if record is not None:

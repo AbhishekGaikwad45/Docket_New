@@ -30,6 +30,7 @@ class ExternalApp(db.Model):
     url = db.Column(db.String(500), default="", nullable=False)
     color = db.Column(db.String(20), default="#38bdf8", nullable=False)
     icon_file = db.Column(db.String(255), default="", nullable=False)
+    open_mode = db.Column(db.String(20), default="iframe", nullable=False)  # iframe / new_tab
     sort_order = db.Column(db.Integer, default=0, nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
@@ -85,8 +86,14 @@ def ensure_other_apps_ready():
             db.create_all(tables=[ExternalApp.__table__, ExternalAppGrant.__table__])
             return
         cols = {c["name"] for c in insp.get_columns(ExternalApp.__tablename__)}
+        added = False
         if "icon_file" not in cols:
             db.session.execute(text(f"ALTER TABLE {ExternalApp.__tablename__} ADD COLUMN icon_file VARCHAR(255) NOT NULL DEFAULT ''"))
+            added = True
+        if "open_mode" not in cols:
+            db.session.execute(text(f"ALTER TABLE {ExternalApp.__tablename__} ADD COLUMN open_mode VARCHAR(20) NOT NULL DEFAULT 'iframe'"))
+            added = True
+        if added:
             db.session.commit()
     except Exception:
         db.session.rollback()

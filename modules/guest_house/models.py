@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 
+from sqlalchemy import inspect, text
+
 from core.db import db
 
 STATUSES = {
@@ -94,13 +96,37 @@ class Vehicle(db.Model):
 
 class VisitPurpose(db.Model):
     __tablename__ = "gh_visit_purposes"
+    __table_args__ = (db.UniqueConstraint("site_id", "name", name="uq_gh_visit_purposes_site_name"),)
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(150), unique=True, nullable=False)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    name = db.Column(db.String(150), nullable=False)
     description = db.Column(db.String(255))
     is_active = db.Column(db.Boolean, default=True, nullable=False)
+    site = db.relationship("core.models.Site")
 
     def __str__(self):
         return self.name
+
+
+def ensure_visit_purpose_site_ready():
+    """Ensure gh_visit_purposes has site_id and per-site uniqueness on older databases."""
+    try:
+        insp = inspect(db.engine)
+        if not insp.has_table(VisitPurpose.__tablename__):
+            return
+        cols = {c["name"] for c in insp.get_columns(VisitPurpose.__tablename__)}
+        if "site_id" in cols:
+            return
+        row = db.session.execute(text("SELECT id FROM sites WHERE code = '5110'")).fetchone()
+        if not row:
+            row = db.session.execute(text("SELECT id FROM sites ORDER BY id LIMIT 1")).fetchone()
+        default_sid = row[0] if row else None
+        db.session.execute(text("ALTER TABLE gh_visit_purposes ADD COLUMN site_id INTEGER"))
+        if default_sid is not None:
+            db.session.execute(text("UPDATE gh_visit_purposes SET site_id = :sid WHERE site_id IS NULL"), {"sid": default_sid})
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
 
 
 class ExpenseBorneBy(db.Model):

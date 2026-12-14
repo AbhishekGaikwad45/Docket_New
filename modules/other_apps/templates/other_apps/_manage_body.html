@@ -8,6 +8,7 @@
     <div style="flex:1;min-width:180px"><label class="req">Application Name</label><input type="text" name="name" required placeholder="e.g. Port Bird"></div>
     <div style="flex:1;min-width:200px"><label>URL</label><input type="text" name="url" placeholder="https://..."></div>
     <div style="min-width:190px"><label>Icon / Logo</label><input type="file" name="icon_file" accept=".png,.jpg,.jpeg,.webp,.gif,.ico,.svg" style="padding:5px 6px;font-size:12px"></div>
+    <div style="width:128px"><label>Open in</label><select name="open_mode"><option value="iframe">Inside One Nest</option><option value="new_tab">New tab</option></select></div>
     <div style="width:70px"><label>Color</label><input type="color" name="color" value="#38bdf8" style="padding:2px;height:36px"></div>
     <div style="width:68px"><label>Order</label><input type="number" name="sort_order" value="{{ items|length + 1 }}"></div>
     <button class="btn btn-primary">+ Add App</button>
@@ -25,6 +26,7 @@
           <th>Application Name</th>
           <th>URL</th>
           <th style="min-width:210px">Icon / Logo</th>
+          <th style="width:126px">Open in</th>
           <th style="width:64px">Color</th>
           <th style="width:82px">Status</th>
           <th style="width:140px">Actions</th>
@@ -63,6 +65,12 @@
               </div>
             </div>
           </td>
+          <td>
+            <select form="app-edit-{{ item.id }}" name="open_mode" style="min-width:118px;font-size:12px;height:32px">
+              <option value="iframe" {{ 'selected' if (item.open_mode or 'iframe') != 'new_tab' }}>Inside One Nest</option>
+              <option value="new_tab" {{ 'selected' if (item.open_mode or 'iframe') == 'new_tab' }}>New tab</option>
+            </select>
+          </td>
           <td><input form="app-edit-{{ item.id }}" type="color" name="color" value="{{ item.color }}" style="min-width:44px;width:48px;padding:2px"></td>
           <td>
             <label style="margin:0;font-weight:400"><input form="app-edit-{{ item.id }}" type="checkbox" name="is_active" value="1" {{ 'checked' if item.is_active }} style="width:auto;height:auto"> Active</label>
@@ -78,7 +86,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="empty">No applications configured for {{ site.name if site else 'this site' }}. Add them above.</td></tr>
+        <tr><td colspan="9" class="empty">No applications configured for {{ site.name if site else 'this site' }}. Add them above.</td></tr>
         {% endfor %}
       </tbody>
     </table>

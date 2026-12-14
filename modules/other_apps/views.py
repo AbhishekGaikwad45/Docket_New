@@ -85,6 +85,29 @@ def index():
     )
 
 
+@bp.get("/open/<int:app_id>")
+def open_app(app_id):
+    ensure_other_apps_ready()
+    site_id = g.get("site_id")
+    item = db.session.get(ExternalApp, app_id) or abort(404)
+    if (site_id and item.site_id != site_id) or not item.is_active:
+        abort(404)
+    is_admin = _can_manage(g.user, site_id or item.site_id)
+    allowed_apps = apps_for_user(g.user, site_id or item.site_id, include_all_for_admin=is_admin)
+    if not any(a.id == item.id for a in allowed_apps):
+        abort(403)
+    if not item.launch_url:
+        flash(f"URL is not configured for '{item.name}'.", "error")
+        return redirect(url_for("main.home"))
+    return render_template(
+        "other_apps/embed.html",
+        item=item,
+        apps=[a for a in allowed_apps if a.launch_url],
+        is_admin=is_admin,
+        site_name=g.site.name if g.get("site") else "",
+    )
+
+
 def _sync_employee_app_grants(emp_id, site_id, selected_app_ids):
     """Replace an employee's direct ExternalAppGrant ticks on site_id with selected_app_ids."""
     site_app_ids = {
@@ -237,9 +260,10 @@ def _handle_manage_post(site_id):
         if icon_err:
             flash(icon_err, "error")
             return False
+        open_mode = "new_tab" if request.form.get("open_mode") == "new_tab" else "iframe"
         db.session.add(ExternalApp(
             site_id=site_id, code=code, name=name, url=url, color=color,
-            icon_file=icon_file, sort_order=sort_order, is_active=True,
+            icon_file=icon_file, open_mode=open_mode, sort_order=sort_order, is_active=True,
         ))
         db.session.commit()
         flash(f"Added '{name}'.", "success")
@@ -275,6 +299,7 @@ def _handle_manage_post(site_id):
         item.code = (request.form.get("code") or item.code).strip()[:10] or item.code
         item.url = normalize_app_url(request.form.get("url"))
         item.color = (request.form.get("color") or item.color).strip()[:20]
+        item.open_mode = "new_tab" if request.form.get("open_mode") == "new_tab" else "iframe"
         if request.form.get("sort_order") not in (None, ""):
             item.sort_order = request.form.get("sort_order", type=int) or 0
         item.is_active = request.form.get("is_active") == "1"

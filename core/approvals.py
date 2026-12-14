@@ -485,16 +485,37 @@ def cancel(app_code, ref_id):
                               ApprovalTask.status.in_(OPEN)).update({"status": "cancelled"}, synchronize_session=False)
 
 
+def _record_site_id(rec):
+    sid = getattr(rec, "site_id", None)
+    if sid:
+        return sid
+    applicant = getattr(rec, "applicant", None)
+    return getattr(applicant, "site_id", None) if applicant else None
+
+
 def can_act(task, emp):
-    return task.status == "pending" and (emp.employee_id in task.candidate_ids or can(emp, task.app_code, "admin"))
+    rec = _record(task)
+    return task.status == "pending" and (
+        emp.employee_id in task.candidate_ids
+        or can(emp, task.app_code, "admin", site_id=_record_site_id(rec))
+    )
 
 
-def pending_for(emp, app_code=None):
+def pending_for(emp, app_code=None, site_id=None):
     q = ApprovalTask.query.filter(ApprovalTask.status == "pending",
                                   ApprovalTask.candidates.contains(f",{emp.employee_id},", autoescape=True))
     if app_code:
         q = q.filter(ApprovalTask.app_code == app_code)
-    return q.order_by(ApprovalTask.activated_at).all()
+    tasks = q.order_by(ApprovalTask.activated_at).all()
+    if site_id:
+        filtered = []
+        for task in tasks:
+            app = APPS.get(task.app_code)
+            rec = app.approval_record(task.ref_id) if app and app.approval_record else None
+            if rec is not None and _record_site_id(rec) == site_id:
+                filtered.append(task)
+        return filtered
+    return tasks
 
 
 def current_task(app_code, ref_id):
