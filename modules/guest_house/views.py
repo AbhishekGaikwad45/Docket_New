@@ -101,7 +101,11 @@ def approval_record(ref_id):
 
 
 def user_requests(emp):
-    return GuestRequest.query.filter_by(applicant_id=emp.employee_id).order_by(GuestRequest.updated_at.desc()).all()
+    sid = g.get("site_id")
+    reqs = GuestRequest.query.filter_by(applicant_id=emp.employee_id).order_by(GuestRequest.updated_at.desc()).all()
+    if sid:
+        reqs = [r for r in reqs if _req_site_id(r) == sid]
+    return reqs
 
 
 def _site_approval_nodes(req):
@@ -416,7 +420,11 @@ def my_requests():
     q = GuestRequest.query.filter_by(applicant_id=g.user.employee_id)
     if status:
         q = q.filter_by(status=status)
-    return render_template("guest_house/my_requests.html", reqs=q.order_by(GuestRequest.id.desc()).all(),
+    reqs = q.order_by(GuestRequest.id.desc()).all()
+    sid = g.get("site_id")
+    if sid:
+        reqs = [r for r in reqs if _req_site_id(r) == sid]
+    return render_template("guest_house/my_requests.html", reqs=reqs,
                            statuses=STATUSES, status=status)
 
 
@@ -912,9 +920,18 @@ def approvals_page():
     done = (ApprovalTask.query
             .filter(ApprovalTask.app_code == CODE, ApprovalTask.acted_by_id == g.user.employee_id)
             .order_by(ApprovalTask.acted_at.desc())
-            .limit(30)
+            .limit(100)
             .all())
-    history = [(t, db.session.get(GuestRequest, t.ref_id)) for t in done]
+    history = []
+    for t in done:
+        req = db.session.get(GuestRequest, t.ref_id)
+        if req is None:
+            continue
+        if sid and _req_site_id(req) != sid:
+            continue
+        history.append((t, req))
+        if len(history) >= 30:
+            break
     return render_template("guest_house/approvals.html", pending=pending, history=history)
 
 

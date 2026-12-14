@@ -1753,15 +1753,15 @@ def test_site_scoped_approvals_and_visit_purposes(app):
     assert req_jgd.req_no in jgd_apprs
     assert req_dhr.req_no not in jgd_apprs
 
-    # Previously approved requests remain preserved in history without hiding across sites
+    # Decided history on Dharamtar shows ONLY Dharamtar; Jaigarh history stays ONLY on Jaigarh (never deleted)
     decide(sameer_dhr, req_dhr.id)
     dhr_after = sameer_dhr.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
-    assert req_dhr.req_no in dhr_after
+    assert req_dhr.req_no in dhr_after and req_jgd.req_no not in dhr_after
     assert "Waiting for you (0)" in dhr_after
 
-    # Pending queue on Jaigarh still keeps ONLY Jaigarh's pending approval (Dharamtar's is already decided)
+    # Pending queue on Jaigarh still keeps ONLY Jaigarh's pending approval (Dharamtar's is separated)
     jgd_after = sameer_jgd.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
-    assert req_jgd.req_no in jgd_after
+    assert req_jgd.req_no in jgd_after and req_dhr.req_no not in jgd_after
     assert "Waiting for you (1)" in jgd_after
 
 
