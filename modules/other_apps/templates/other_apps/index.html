@@ -28,7 +28,7 @@
 
 {% if apps %}
 <div class="row" style="justify-content:space-between;margin-bottom:24px">
-  <div class="small muted">Click any application tile to open it in a new tab{% if is_admin %} (admin view shows all active applications for {{ site_name or 'this site' }}){% endif %}.</div>
+  <div class="small muted">Click any application tile to open it inside One Nest{% if is_admin %} (admin view shows all active applications for {{ site_name or 'this site' }}){% endif %}.</div>
   <input type="search" id="extSearch" placeholder="Search applications…" aria-label="Search applications" style="max-width:260px;height:34px;font-size:13px">
 </div>
 <div class="tiles" id="extTiles">
@@ -41,10 +41,17 @@
       {% endif %}
     {% endset %}
     {% if a.launch_url %}
-    <a class="tile" href="{{ a.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ a.display_url }}" data-search="{{ (a.name ~ ' ' ~ a.code ~ ' ' ~ a.display_url)|lower }}">
+    {% if (a.open_mode or 'iframe') == 'new_tab' %}
+    <a class="tile" href="{{ a.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ a.display_url }}" data-launch-url="{{ a.launch_url }}" data-search="{{ (a.name ~ ' ' ~ a.code ~ ' ' ~ a.display_url)|lower }}">
       <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
       {{ a.name }}
     </a>
+    {% else %}
+    <a class="tile" href="{{ url_for('other_apps.open_app', app_id=a.id) }}" title="{{ a.display_url }}" data-launch-url="{{ a.launch_url }}" data-search="{{ (a.name ~ ' ' ~ a.code ~ ' ' ~ a.display_url)|lower }}">
+      <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
+      {{ a.name }}
+    </a>
+    {% endif %}
     {% else %}
     <span class="tile tile-off" title="URL not configured yet" data-search="{{ (a.name ~ ' ' ~ a.code)|lower }}">
       <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>

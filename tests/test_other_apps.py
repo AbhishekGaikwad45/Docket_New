@@ -320,3 +320,68 @@ def test_admin_upload_and_clear_app_icon(app):
     db.session.refresh(wb)
     assert wb.icon_file == ""
 
+
+def test_open_external_app_in_iframe_and_access_control(app):
+    """External apps open inside One Nest iframe by default, keeping the One Nest header."""
+    site_jgd = Site.query.filter_by(code="5110").one()
+    site_dhr = Site.query.filter_by(code="5130").one()
+    c = app.test_client()
+
+    _add_app_via_config(c, site_dhr.id, "BID", "Bid Portal", "http://172.21.25.29:8001/bid", "#2563eb", "1")
+    _add_app_via_config(c, site_dhr.id, "VGP", "Vehicle Gate Pass", "http://172.21.25.29:8002/pass", "#0ea5e9", "2")
+    bid = ExternalApp.query.filter_by(site_id=site_dhr.id, name="Bid Portal").one()
+    vgp = ExternalApp.query.filter_by(site_id=site_dhr.id, name="Vehicle Gate Pass").one()
+
+    emp = Employee(
+        employee_id="4070888", name="Frame User", department="OPERATIONS",
+        site_id=site_dhr.id, status="Active", source="manual",
+    )
+    db.session.add(emp)
+    db.session.commit()
+
+    # Grant access ONLY to Bid Portal
+    as_user(c, "admin", site_dhr.id).post("/admin/apps/other_apps?tab=emp_access", data={
+        "action": "save_emp",
+        "employee_id": "4070888",
+        "app_ids": [str(bid.id)],
+    })
+
+    # Home and Launch Deck point Bid Portal to the embedded iframe route (without target="_blank")
+    emp_client = as_user(c, "4070888", site_dhr.id)
+    home_html = emp_client.get("/").get_data(as_text=True)
+    open_path = f"/apps/other_apps/open/{bid.id}"
+    assert f'href="{open_path}"' in home_html
+    assert 'target="_blank"' not in home_html
+
+    deck_html = emp_client.get("/apps/other_apps/").get_data(as_text=True)
+    assert f'href="{open_path}"' in deck_html
+
+    # Opening Bid Portal renders the One Nest header + iframe pointing to launch_url
+    embed_res = emp_client.get(open_path)
+    assert embed_res.status_code == 200
+    embed_html = embed_res.get_data(as_text=True)
+    assert "One Nest" in embed_html
+    assert "jsw_infrastructure.png" in embed_html
+    assert '<iframe id="extAppFrame"' in embed_html
+    assert 'src="http://172.21.25.29:8001/bid"' in embed_html
+    assert 'class="embed-bar"' not in embed_html
+
+    # Unauthorized app returns 403; wrong site returns 404
+    assert emp_client.get(f"/apps/other_apps/open/{vgp.id}").status_code == 403
+    assert as_user(c, "admin", site_jgd.id).get(open_path).status_code == 404
+
+    # Switching an app to open_mode="new_tab" uses target="_blank" directly
+    as_user(c, "admin", site_dhr.id).post("/admin/apps/other_apps?tab=apps", data={
+        "action": "update",
+        "app_id": str(bid.id),
+        "code": "BID",
+        "name": "Bid Portal",
+        "url": "http://172.21.25.29:8001/bid",
+        "color": "#2563eb",
+        "sort_order": "1",
+        "open_mode": "new_tab",
+        "is_active": "1",
+    })
+    home_new_tab = as_user(c, "4070888", site_dhr.id).get("/").get_data(as_text=True)
+    assert 'href="http://172.21.25.29:8001/bid" target="_blank"' in home_new_tab
+

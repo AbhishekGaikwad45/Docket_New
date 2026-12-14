@@ -25,8 +25,8 @@
   <div class="tbl-wrap"><table class="tbl">
     <thead><tr><th>Request</th><th>Applicant</th><th>Step</th><th>Your decision</th><th>When</th><th>Now</th></tr></thead>
     <tbody>{% for t, r in history %}
-      <tr><td><a href="{{ url_for('guest_house.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td><td>{{ r.applicant.name }}</td><td>{{ t.label }}</td>
-        <td><span class="badge b-{{ t.status }}">{{ t.status }}</span></td><td class="small nowrap">{{ dt(t.acted_at) }}</td><td>{{ status(r) }}</td></tr>
+      <tr><td>{% if r %}<a href="{{ url_for('guest_house.request_view', req_id=r.id) }}">{{ r.req_no }}</a>{% if r.site %} <span class="badge small">{{ r.site.name }}</span>{% endif %}{% else %}#{{ t.ref_id }}{% endif %}</td><td>{{ r.applicant.name if r and r.applicant else '-' }}</td><td>{{ t.label }}</td>
+        <td><span class="badge b-{{ t.status }}">{{ t.status }}</span></td><td class="small nowrap">{{ dt(t.acted_at) }}</td><td>{{ status(r) if r else '' }}</td></tr>
     {% else %}<tr><td colspan="6" class="empty">None yet.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>

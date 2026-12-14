@@ -1177,7 +1177,7 @@ def test_datetime_picker_assets_served(app):
     """Custom datetime-local picker CSS & JS (commit + auto-close on minute click) are served cleanly."""
     c = app.test_client()
     form_html = as_user(c, "1007").get("/apps/guest_house/requests/new").get_data(as_text=True)
-    assert "app.css?v=20261208_2" in form_html
+    assert "app.css?v=20261214_2" in form_html
     assert "app.js?v=20261203_1" in form_html
     assert "jsw_infrastructure.png" in form_html
     assert form_html.index("jsw_infrastructure.png") < form_html.index("<span>One Nest</span>")
@@ -1674,6 +1674,95 @@ def test_multi_site_employee_visibility_and_site_switcher(app):
     with app.app_context():
         assert db.session.get(Employee, "9001").site_id == dhr_id
         assert db.session.get(Employee, "4050163").all_site_ids == {jgd_id, dhr_id}
+
+
+def test_site_scoped_approvals_and_visit_purposes(app):
+    from core.models import AppGrant, Site
+
+    with app.app_context():
+        jgd = Site.query.filter_by(code="5110").one()
+        dhr = Site.query.filter_by(code="5130").one()
+        jgd_id, dhr_id = jgd.id, dhr.id
+
+        # Shared Unit Head across both Jaigarh and Dharamtar
+        uh = Employee(
+            employee_id="4050163", name="SAMEER GAYAKWAD", designation="Unit Head",
+            department="Management", email="sameer@example.com", site_id=jgd_id, source="manual", status="Active",
+        )
+        uh.sites = [jgd, dhr]
+        dhr_req_emp = Employee(
+            employee_id="5130_EMP", name="Dharamtar Requester", department="OPERATIONS",
+            site_id=dhr_id, source="staff", status="Active",
+        )
+        db.session.add_all([uh, dhr_req_emp])
+        db.session.flush()
+
+        # Dharamtar org chart routing Dharamtar requests to SAMEER GAYAKWAD
+        dhr_node = ApprovalNode(
+            app_code="guest_house", site_id=dhr_id, parent_id=None, position=0,
+            label="Dharamtar Approval", entry_departments="OPERATIONS", members=[uh],
+        )
+        # Jaigarh root also includes SAMEER GAYAKWAD so he is approver in BOTH sites
+        jgd_top = ApprovalNode.query.filter_by(app_code="guest_house", site_id=jgd_id, parent_id=None).one()
+        jgd_top.condition = ""
+        jgd_top.members.append(uh)
+        db.session.add(dhr_node)
+        db.session.add(AppGrant(app_code="guest_house", permission="masters", subject_type="employee", subject_value="4050163", site_id=dhr_id))
+        db.session.commit()
+
+    # 1. Visit purposes are strictly scoped per site and allow same names on different sites
+    admin = as_user(app.test_client(), "admin")
+    assert admin.post(f"/switch-site/{dhr_id}").status_code == 302
+    assert admin.post("/apps/guest_house/masters/visit-purposes", data={"name": "Official visit", "description": "Dharamtar only"}).status_code == 302
+    assert admin.post("/apps/guest_house/masters/visit-purposes", data={"name": "Plant Inspection", "description": "Dharamtar custom"}).status_code == 302
+
+    dhr_vp_html = admin.get("/apps/guest_house/masters/visit-purposes").get_data(as_text=True)
+    assert "Plant Inspection" in dhr_vp_html
+    assert "Audit" not in dhr_vp_html  # Jaigarh-only visit purpose hidden in Dharamtar
+
+    dhr_form_html = as_user(app.test_client(), "5130_EMP").get("/apps/guest_house/requests/new").get_data(as_text=True)
+    assert "Plant Inspection" in dhr_form_html
+    assert "<option>Audit</option>" not in dhr_form_html
+
+    assert admin.post(f"/switch-site/{jgd_id}").status_code == 302
+    jgd_vp_html = admin.get("/apps/guest_house/masters/visit-purposes").get_data(as_text=True)
+    assert "Audit" in jgd_vp_html
+    assert "Plant Inspection" not in jgd_vp_html
+
+    # 2. Submit one request in Jaigarh (1005 -> Admin Head -> Unit Head) and one in Dharamtar
+    submit(as_user(app.test_client(), "1005"), guests=1, need_hotel="0", need_guest_house="1", visit_type="Audit")
+    req_jgd = latest()
+    decide(as_user(app.test_client(), "1003"), req_jgd.id)
+
+    submit(as_user(app.test_client(), "5130_EMP"), guests=1, need_hotel="0", need_guest_house="1", visit_type="Plant Inspection")
+    req_dhr = latest()
+
+    # Sameer sees ONLY Dharamtar pending approval on Dharamtar, and ONLY Jaigarh pending approval on Jaigarh
+    sameer_dhr = as_user(app.test_client(), "4050163")
+    assert sameer_dhr.post(f"/switch-site/{dhr_id}").status_code == 302
+    dhr_apprs = sameer_dhr.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
+    assert req_dhr.req_no in dhr_apprs
+    assert req_jgd.req_no not in dhr_apprs
+    dhr_tasks = sameer_dhr.get("/tasks").get_data(as_text=True).split("<main", 1)[1]
+    assert req_dhr.req_no in dhr_tasks
+    assert req_jgd.req_no not in dhr_tasks
+
+    sameer_jgd = as_user(app.test_client(), "4050163")
+    assert sameer_jgd.post(f"/switch-site/{jgd_id}").status_code == 302
+    jgd_apprs = sameer_jgd.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
+    assert req_jgd.req_no in jgd_apprs
+    assert req_dhr.req_no not in jgd_apprs
+
+    # Previously approved requests remain preserved in history without hiding across sites
+    decide(sameer_dhr, req_dhr.id)
+    dhr_after = sameer_dhr.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
+    assert req_dhr.req_no in dhr_after
+    assert "Waiting for you (0)" in dhr_after
+
+    # Pending queue on Jaigarh still keeps ONLY Jaigarh's pending approval (Dharamtar's is already decided)
+    jgd_after = sameer_jgd.get("/apps/guest_house/approvals").get_data(as_text=True).split("<main", 1)[1]
+    assert req_jgd.req_no in jgd_after
+    assert "Waiting for you (1)" in jgd_after
 
 
 

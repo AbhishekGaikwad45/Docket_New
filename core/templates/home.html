@@ -36,10 +36,17 @@
       {% endif %}
     {% endset %}
     {% if ext.launch_url %}
-    <a class="tile" href="{{ ext.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ ext.display_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
+    {% if (ext.open_mode or 'iframe') == 'new_tab' %}
+    <a class="tile" href="{{ ext.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
       <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
       {{ ext.name }}
     </a>
+    {% else %}
+    <a class="tile" href="{{ url_for('other_apps.open_app', app_id=ext.id) }}" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
+      <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
+      {{ ext.name }}
+    </a>
+    {% endif %}
     {% else %}
     <span class="tile tile-off" title="URL not configured yet" data-name="{{ ext.name|lower }}">
       <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>

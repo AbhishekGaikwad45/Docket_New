@@ -90,7 +90,7 @@ def seed():
         ])
     if not VisitPurpose.query.count():
         for name in VISIT_TYPES:
-            db.session.add(VisitPurpose(name=name))
+            db.session.add(VisitPurpose(name=name, site_id=site_jgd.id))
     if not ExpenseBorneBy.query.count():
         for name in EXPENSES_BY:
             db.session.add(ExpenseBorneBy(name=name))

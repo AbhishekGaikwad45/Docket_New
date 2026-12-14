@@ -23,21 +23,29 @@ from core.security import permission_required
 
 from .models import (BOOKED, EXPENSES_BY, STATUSES, STAY_TYPES, TRIP_TYPES, VISIT_TYPES,
                      Airport, ExpenseBorneBy, Guest, GuestHouse, GuestRequest,
-                     FoodLocation, Hotel, Location, RailwayStation, Room, Trip, Vehicle, VisitPurpose, room_board, room_conflicts, vehicle_conflicts)
+                     FoodLocation, Hotel, Location, RailwayStation, Room, Trip, Vehicle, VisitPurpose,
+                     ensure_visit_purpose_site_ready, room_board, room_conflicts, vehicle_conflicts)
 
 CODE = "guest_house"
 bp = Blueprint(CODE, __name__, template_folder="templates")
 NEEDS = ("need_guest_house", "need_hotel", "need_vehicle", "need_food", "need_ticket")
 
 
-def get_visit_types():
+def get_visit_types(site_id=None):
     try:
+        ensure_visit_purpose_site_ready()
+        sid = site_id if site_id is not None else g.get("site_id")
+        if sid:
+            site_rows = VisitPurpose.query.filter_by(site_id=sid).order_by(VisitPurpose.name).all()
+            if site_rows:
+                return [p.name for p in site_rows if p.is_active]
+            return list(VISIT_TYPES)
         active = [p.name for p in VisitPurpose.query.filter_by(is_active=True).order_by(VisitPurpose.name).all()]
         if active:
             return active
     except Exception:
         pass
-    return VISIT_TYPES
+    return list(VISIT_TYPES)
 
 
 def get_expenses_by():
@@ -178,12 +186,16 @@ def _is_unit_head(emp, unit_head_ids=None):
 
 
 def badge(emp):
-    n = len(approvals.pending_for(emp, CODE))
-    if can(emp, CODE, "desk"):
-        n += GuestRequest.query.filter_by(status="approved").count()
-    pending_ah_reqs = GuestRequest.query.filter_by(status="arranged_pending").all()
-    for r in pending_ah_reqs:
-        if emp in _get_admin_heads(r) or can(emp, CODE, "admin") or emp.is_superadmin:
+    sid = g.get("site_id")
+    n = len(approvals.pending_for(emp, CODE, site_id=sid))
+    if can(emp, CODE, "desk", site_id=sid):
+        for r in GuestRequest.query.filter_by(status="approved").all():
+            if not sid or _req_site_id(r) == sid:
+                n += 1
+    for r in GuestRequest.query.filter_by(status="arranged_pending").all():
+        if sid and _req_site_id(r) != sid:
+            continue
+        if emp in _get_admin_heads(r) or can(emp, CODE, "admin", site_id=sid) or emp.is_superadmin:
             n += 1
     return n
 
@@ -232,7 +244,8 @@ def _link(req):
 
 def _can_view(req):
     u = g.user
-    if req.applicant_id == u.employee_id or any(can(u, CODE, p) for p in ("desk", "reports", "admin")) or u.is_superadmin:
+    req_sid = _req_site_id(req)
+    if req.applicant_id == u.employee_id or any(can(u, CODE, p, site_id=req_sid) for p in ("desk", "reports", "admin")) or u.is_superadmin:
         return True
     if u in _get_admin_heads(req):
         return True
@@ -431,7 +444,7 @@ def _read_form_fields(req):
     errors = []
     if not req.site_id:
         req.site_id = g.get("site_id")
-    valid_visit_types = set(get_visit_types())
+    valid_visit_types = set(get_visit_types(site_id=req.site_id or g.get("site_id")))
     if req.visit_type:
         valid_visit_types.add(req.visit_type)
     req.visit_type = f.get("visit_type") if f.get("visit_type") in valid_visit_types else ""
@@ -720,7 +733,7 @@ def _form_page(req, errors=(), copy_of=None):
     with db.session.no_autoflush:
         guests = req.guests or [Guest()]
         chain = approvals.plan(CODE, g.user, req.approval_context(), site_id=_req_site_id(req) or g.get("site_id"))
-        vt = get_visit_types()
+        vt = get_visit_types(site_id=_req_site_id(req) or g.get("site_id"))
         if req.visit_type and req.visit_type not in vt:
             vt = [req.visit_type] + [x for x in vt if x != req.visit_type]
         now = datetime.now()
@@ -893,10 +906,14 @@ def cancel_request(req_id):
 
 @bp.get("/approvals")
 def approvals_page():
-    tasks = approvals.pending_for(g.user, CODE)
+    sid = g.get("site_id")
+    tasks = approvals.pending_for(g.user, CODE, site_id=sid)
     pending = [(t, db.session.get(GuestRequest, t.ref_id)) for t in tasks]
-    done = ApprovalTask.query.filter(ApprovalTask.app_code == CODE, ApprovalTask.acted_by_id == g.user.employee_id) \
-        .order_by(ApprovalTask.acted_at.desc()).limit(30).all()
+    done = (ApprovalTask.query
+            .filter(ApprovalTask.app_code == CODE, ApprovalTask.acted_by_id == g.user.employee_id)
+            .order_by(ApprovalTask.acted_at.desc())
+            .limit(30)
+            .all())
     history = [(t, db.session.get(GuestRequest, t.ref_id)) for t in done]
     return render_template("guest_house/approvals.html", pending=pending, history=history)
 
@@ -1685,7 +1702,7 @@ def arrangement_decide(req_id):
         return redirect(url_for("guest_house.request_view", req_id=req.id))
 
     admin_heads = _get_admin_heads(req)
-    if g.user not in admin_heads and not can(g.user, CODE, "admin") and not g.user.is_superadmin:
+    if g.user not in admin_heads and not can(g.user, CODE, "admin", site_id=_req_site_id(req)) and not g.user.is_superadmin:
         abort(403)
 
     action = request.form.get("action")
@@ -2279,6 +2296,8 @@ def load_all_india_railway_stations():
 @P("masters")
 def masters(kind):
     model, title, fields = MASTERS.get(kind) or MASTERS.get(kind.replace('_', '-')) or abort(404)
+    if model is VisitPurpose:
+        ensure_visit_purpose_site_ready()
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
         if action == "load_all_india" or "load_all_india" in request.form:
@@ -2291,6 +2310,8 @@ def masters(kind):
             return redirect(url_for("guest_house.masters", kind=kind))
 
         item = db.session.get(model, request.form.get("id", type=int) or 0) or model()
+        if item.id and hasattr(item, "site_id") and g.get("site_id") and item.site_id and item.site_id != g.site_id:
+            abort(404)
         if request.form.get("action") == "toggle":
             item.is_active = not item.is_active
         elif request.form.get("action") == "delete":
@@ -2331,7 +2352,10 @@ def masters(kind):
         return redirect(url_for("guest_house.masters", kind=kind))
     q_items = model.query
     if hasattr(model, "site_id") and g.get("site_id"):
-        q_items = q_items.filter((model.site_id == g.site_id) | (model.site_id.is_(None)))
+        if model is VisitPurpose:
+            q_items = q_items.filter(model.site_id == g.site_id)
+        else:
+            q_items = q_items.filter((model.site_id == g.site_id) | (model.site_id.is_(None)))
     items = q_items.all()
     items.sort(key=lambda i: (not i.is_active, str(i)))
     editing = db.session.get(model, request.args.get("edit", type=int) or 0)
