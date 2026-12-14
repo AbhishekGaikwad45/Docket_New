@@ -109,7 +109,7 @@ def password_login():
     if emp is None or not emp.check_password(request.form.get("password", "")):
         flash("Invalid username or password.", "error")
         return redirect(url_for("auth.login"))
-    if not (emp.is_active or emp.is_superadmin):
+    if not (emp.is_active or emp.is_superadmin or emp.is_site_admin):
         flash("Account disabled.", "error")
         return redirect(url_for("auth.login"))
     return _sign_in(emp)
@@ -128,7 +128,7 @@ def logout():
 def stop_impersonating():
     admin_id = session.get("impersonator")
     emp = db.session.get(Employee, admin_id) if admin_id else None
-    if emp is None or not emp.is_superadmin:
+    if emp is None or not (emp.is_superadmin or emp.is_site_admin):
         return redirect(url_for("main.home"))
     session.clear()
     session["emp_id"] = emp.employee_id

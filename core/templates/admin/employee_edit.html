@@ -18,16 +18,16 @@
     <div class="field"><label>Company Name</label><input type="text" name="company_name" value="{{ emp.company_name or '' if emp else '' }}" placeholder="e.g. JSW Jaigarh Port Ltd"></div>
     <div class="field"><label>Primary Site / Location</label>
       <select name="site_id">
-        <option value="">-- Unassigned --</option>
+        {% if current_user.is_superadmin %}<option value="">-- Unassigned --</option>{% endif %}
         {% for st in sites %}
-        <option value="{{ st.id }}" {{ 'selected' if emp and emp.site_id == st.id }}>{{ st.name }} ({{ st.code }})</option>
+        <option value="{{ st.id }}" {{ 'selected' if (emp and emp.site_id == st.id) or (not emp and current_site_id == st.id) }}>{{ st.name }} ({{ st.code }})</option>
         {% endfor %}
       </select>
     </div>
     <div class="field" style="grid-column:span 2">
       <label>Active / Visible in Sites <span class="muted small" style="font-weight:400">(tick multiple sites for multi-site heads/staff)</span></label>
       <input type="hidden" name="has_site_ids" value="1">
-      {% set emp_sids = emp.all_site_ids if emp else [] %}
+      {% set emp_sids = emp.all_site_ids if emp else ([current_site_id] if current_site_id else []) %}
       <div class="row" style="gap:14px;flex-wrap:wrap;padding:6px 0">
         {% for st in sites %}
         <label style="margin:0;font-weight:400;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
@@ -43,7 +43,12 @@
   </div>
   <hr>
   <div class="grid g2">
-    <div class="field"><label><input type="checkbox" name="is_superadmin" value="1" {{ 'checked' if emp and emp.is_superadmin }} {{ 'disabled' if emp and emp.employee_id == current_user.employee_id }}> Super admin (full access to everything)</label></div>
+    {% if current_user.is_superadmin %}
+    <div class="field">
+      <label><input type="checkbox" name="is_superadmin" value="1" {{ 'checked' if emp and emp.is_superadmin }} {{ 'disabled' if emp and emp.employee_id == current_user.employee_id }}> Super admin (full access to all sites)</label>
+      <label style="margin-top:6px"><input type="checkbox" name="is_site_admin" value="1" {{ 'checked' if emp and emp.is_site_admin }} {{ 'disabled' if emp and emp.employee_id == current_user.employee_id }}> Site admin (full access to assigned site only)</label>
+    </div>
+    {% endif %}
     <div class="field"><label>Local password (optional)</label><input type="password" name="password" autocomplete="new-password"><div class="help">Lets this account sign in with a password instead of OTP.</div></div>
   </div>
   {% if ext_apps %}

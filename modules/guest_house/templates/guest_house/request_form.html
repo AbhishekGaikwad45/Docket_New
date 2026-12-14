@@ -216,6 +216,32 @@
   border-color: #10b981 !important;
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2) !important;
 }
+.auto-copy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 20px;
+  background: #eff6ff;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+.auto-copy-pill.food {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.auto-copy-pill input {
+  width: auto;
+  height: auto;
+  margin: 0;
+  cursor: pointer;
+}
 
 .arr-table {
   border-collapse: separate;
@@ -1015,6 +1041,8 @@
 <script>
 let vehicleState = {};
 let foodState = {};
+const autoCopyPref = { v: {}, f: {} };
+const prevLongStay = {};
 
 const MASTER_LOCATIONS = [
   {% for loc in locations %}
@@ -1048,8 +1076,23 @@ function getDropList(k) {
   return String(val).split(',').map(s => s.trim()).filter(Boolean);
 }
 
+function _renderOptionalTimeRow(attr, gidx, dkey, timeVal, title) {
+  return `
+    <div style="margin-top:5px;display:flex;align-items:center;gap:5px">
+      <span style="font-size:11px;color:#64748b;white-space:nowrap">Time (opt):</span>
+      <input type="time"
+             ${attr}
+             data-gidx="${gidx}"
+             data-dkey="${dkey}"
+             value="${escapeHtml(timeVal || '')}"
+             title="${escapeHtml(title)}"
+             style="flex:1;min-width:0;height:28px;padding:2px 6px;font-size:11.5px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;box-sizing:border-box;">
+    </div>
+  `;
+}
+
 // 1. Searchable Single-select for Pickup
-function renderPickupLocationSelector(gidx, dkey, currentVal, placeholder, isVisible) {
+function renderPickupLocationSelector(gidx, dkey, currentVal, placeholder, isVisible, currentTime = "") {
   currentVal = (currentVal || "").trim();
   return `
     <div class="arr-loc-wrap gh-searchable-singleselect"
@@ -1077,12 +1120,13 @@ function renderPickupLocationSelector(gidx, dkey, currentVal, placeholder, isVis
              data-gidx="${gidx}"
              data-dkey="${dkey}"
              value="${escapeHtml(currentVal)}">
+      ${_renderOptionalTimeRow('data-v-pickup-time', gidx, dkey, currentTime, 'Optional pickup time')}
     </div>
   `;
 }
 
 // 2. Searchable Multi-select for Drop
-function renderDropLocationMultiSelector(gidx, dkey, currentVal, placeholder, isVisible) {
+function renderDropLocationMultiSelector(gidx, dkey, currentVal, placeholder, isVisible, currentTime = "") {
   const selected = Array.isArray(currentVal)
     ? currentVal
     : (currentVal ? String(currentVal).split(',').map(s => s.trim()).filter(Boolean) : []);
@@ -1115,6 +1159,7 @@ function renderDropLocationMultiSelector(gidx, dkey, currentVal, placeholder, is
              data-gidx="${gidx}"
              data-dkey="${dkey}"
              value="${escapeHtml(selected.join(', '))}">
+      ${_renderOptionalTimeRow('data-v-drop-time', gidx, dkey, currentTime, 'Optional drop time')}
     </div>
   `;
 }
@@ -1316,10 +1361,162 @@ function getGuestsData() {
     const name = (nameEl && nameEl.value.trim()) || `Guest ${idx + 1}`;
     const arrival = arrEl ? arrEl.value : "";
     const departure = depEl ? depEl.value : "";
+    const actualDates = (arrival && departure) ? getDateList(arrival, departure) : [];
     const days = getDaysForGuest(arrival, departure);
-    return { idx, name, arrival, departure, days };
+    return { idx, name, arrival, departure, days, isLongStay: actualDates.length > 5 };
   });
 }
+
+const STATE_FIELDS = {
+  v: ["fd", "p", "pl", "pt", "d", "dl", "dt"],
+  f: ["fd", "m", "ml", "e", "el", "n", "nl"],
+};
+
+function _stateStore(kind) {
+  return kind === "v" ? vehicleState : foodState;
+}
+
+function _isTextField(fld) {
+  return fld.endsWith("l") || fld.endsWith("t");
+}
+
+function _copyStateEntry(kind, srcKey, tgtKey) {
+  const store = _stateStore(kind);
+  const src = store[srcKey] || {};
+  const next = {};
+  STATE_FIELDS[kind].forEach(fld => {
+    const val = src[fld];
+    next[fld] = _isTextField(fld) ? (val || "") : !!val;
+  });
+  store[tgtKey] = next;
+}
+
+function _entriesMatch(kind, k1, k2) {
+  const store = _stateStore(kind);
+  const a = store[k1] || {};
+  const b = store[k2] || {};
+  return STATE_FIELDS[kind].every(fld => {
+    return _isTextField(fld)
+      ? (a[fld] || "") === (b[fld] || "")
+      : !!a[fld] === !!b[fld];
+  });
+}
+
+function isAutoCopyEnabled(kind, g) {
+  if (!g || !g.isLongStay) return false;
+  return autoCopyPref[kind][g.idx] !== false;
+}
+
+function _setRadioPair(prefix, gidx, dkey, isYes) {
+  const r1 = document.getElementById(`${prefix}_${gidx}_${dkey}_1`);
+  const r0 = document.getElementById(`${prefix}_${gidx}_${dkey}_0`);
+  if (r1) r1.checked = !!isYes;
+  if (r0) r0.checked = !isYes;
+}
+
+function _syncDayDom(kind, gidx, dkey) {
+  const k = `${gidx}_${dkey}`;
+  const st = _stateStore(kind)[k] || {};
+  if (kind === "v") {
+    _setRadioPair("vfd", gidx, dkey, !!st.fd);
+    _setRadioPair("vp", gidx, dkey, !!st.p);
+    _setRadioPair("vd", gidx, dkey, !!st.d);
+
+    const pWrap = document.querySelector(`[data-pickup-singleselect][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (pWrap) {
+      pWrap.style.display = st.p ? "block" : "none";
+      const pSearch = pWrap.querySelector(".gh-pickup-search");
+      if (pSearch) pSearch.value = st.pl || "";
+      updateClearButton(pWrap, "pickup", st.pl || "", gidx, dkey);
+    }
+    const pHidden = document.querySelector(`[data-v-pickup-loc][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (pHidden) pHidden.value = st.pl || "";
+    const pTime = document.querySelector(`[data-v-pickup-time][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (pTime) pTime.value = st.pt || "";
+
+    const dWrap = document.querySelector(`[data-drop-multiselect][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (dWrap) {
+      dWrap.style.display = st.d ? "block" : "none";
+      const list = getDropList(k);
+      const chipsBox = dWrap.querySelector(".gh-chips-box");
+      if (chipsBox) {
+        chipsBox.innerHTML = list.map(it => `
+          <span class="gh-chip" data-chip-val="${escapeHtml(it)}">
+            <span>${escapeHtml(it)}</span>
+            <button type="button" class="gh-chip-del" data-chip-remove="${escapeHtml(it)}" data-gidx="${gidx}" data-dkey="${dkey}" title="Remove">&times;</button>
+          </span>
+        `).join("");
+      }
+      const dSearch = dWrap.querySelector(".gh-drop-search");
+      if (dSearch) dSearch.placeholder = list.length ? "+ Add another drop…" : "Search drop destination…";
+    }
+    const dHidden = document.querySelector(`[data-v-drop-loc][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (dHidden) dHidden.value = st.dl || "";
+    const dTime = document.querySelector(`[data-v-drop-time][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (dTime) dTime.value = st.dt || "";
+    return;
+  }
+
+  _setRadioPair("ffd", gidx, dkey, !!st.fd);
+  _setRadioPair("fm", gidx, dkey, !!st.m);
+  _setRadioPair("fe", gidx, dkey, !!st.e);
+  _setRadioPair("fn", gidx, dkey, !!st.n);
+
+  [["morning", "m", "ml"], ["evening", "e", "el"], ["night", "n", "nl"]].forEach(([meal, flag, loc]) => {
+    const fWrap = document.querySelector(`[data-food-singleselect][data-meal="${meal}"][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (fWrap) {
+      fWrap.style.display = st[flag] ? "block" : "none";
+      const fSearch = fWrap.querySelector(".gh-food-search");
+      if (fSearch) fSearch.value = st[loc] || "";
+      updateClearButton(fWrap, meal, st[loc] || "", gidx, dkey);
+    }
+    const fHidden = document.querySelector(`[data-f-${meal}-loc][data-gidx="${gidx}"][data-dkey="${dkey}"]`);
+    if (fHidden) fHidden.value = st[loc] || "";
+  });
+}
+
+function copyKindDay1ToAllDays(kind, gidx, { syncDomOnly = false } = {}) {
+  const guests = getGuestsData();
+  const g = guests.find(x => x.idx === Number(gidx));
+  if (!g || !g.days || g.days.length < 2) return false;
+  const srcKey = `${g.idx}_${g.days[0].key}`;
+  g.days.slice(1).forEach(d => {
+    _copyStateEntry(kind, srcKey, `${g.idx}_${d.key}`);
+    if (syncDomOnly) _syncDayDom(kind, g.idx, d.key);
+  });
+  if (!syncDomOnly) renderDailyArrangements();
+  return true;
+}
+
+function handleDayEditPropagation(kind, gidx, dkey, { rerender = false } = {}) {
+  const idx = Number(gidx);
+  const g = getGuestsData().find(x => x.idx === idx);
+  if (!g || !g.days || g.days.length < 2) return;
+  if (String(dkey) === String(g.days[0].key)) {
+    if (isAutoCopyEnabled(kind, g)) {
+      copyKindDay1ToAllDays(kind, idx, { syncDomOnly: !rerender });
+    }
+  } else if (g.isLongStay) {
+    autoCopyPref[kind][idx] = false;
+    const cb = document.querySelector(`[data-auto-copy-${kind}="${idx}"]`);
+    if (cb) cb.checked = false;
+  }
+}
+
+(function initAutoCopyPrefsFromExisting() {
+  getGuestsData().forEach(g => {
+    prevLongStay[g.idx] = g.isLongStay;
+    if (!g.isLongStay || g.days.length < 2) return;
+    ["v", "f"].forEach(kind => {
+      const store = _stateStore(kind);
+      const day0Key = `${g.idx}_${g.days[0].key}`;
+      const hasAnyLater = g.days.slice(1).some(d => !!store[`${g.idx}_${d.key}`]);
+      if (hasAnyLater && g.days.slice(1).some(d => !_entriesMatch(kind, day0Key, `${g.idx}_${d.key}`))) {
+        autoCopyPref[kind][g.idx] = false;
+      }
+    });
+  });
+})();
 
 function hasValidDates() {
   const firstRow = document.querySelector("[data-rows] [data-row]");
@@ -1448,6 +1645,8 @@ function setDayFullDay(gidx, dkey, isYes) {
     foodState[k].n = false;
   }
 
+  handleDayEditPropagation("v", gidx, dkey, { rerender: true });
+  handleDayEditPropagation("f", gidx, dkey, { rerender: true });
   renderDailyArrangements();
 }
 
@@ -1457,6 +1656,22 @@ function renderDailyArrangements() {
   if (!vContainer && !fContainer) return;
 
   const guests = getGuestsData();
+  guests.forEach(g => {
+    if (!prevLongStay[g.idx] && g.isLongStay && g.days.length > 1) {
+      ["v", "f"].forEach(kind => {
+        if (isAutoCopyEnabled(kind, g)) {
+          const store = _stateStore(kind);
+          const day0Key = `${g.idx}_${g.days[0].key}`;
+          const hasDay0 = !!store[day0Key];
+          const hasLater = g.days.slice(1).some(d => !!store[`${g.idx}_${d.key}`]);
+          if (hasDay0 && !hasLater) {
+            g.days.slice(1).forEach(d => _copyStateEntry(kind, day0Key, `${g.idx}_${d.key}`));
+          }
+        }
+      });
+    }
+    prevLongStay[g.idx] = g.isLongStay;
+  });
 
   // 1. Render Vehicle Arrangement Table
   if (vContainer) {
@@ -1467,6 +1682,14 @@ function renderDailyArrangements() {
           <div class="arr-card-head">
             <div class="arr-card-title"><span style="font-size:15px"></span> Guest ${g.idx + 1}: ${escapeHtml(g.name)}</div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${g.isLongStay && g.days.length > 1 ? `
+                <label class="auto-copy-pill" title="Stay is over 5 days: Day 1 vehicle arrangement copies automatically to all days">
+                  <input type="checkbox" data-auto-copy-v="${g.idx}" ${isAutoCopyEnabled('v', g) ? 'checked' : ''}> Auto-copy Day 1 (&gt;5 days)
+                </label>
+              ` : ''}
+              ${g.days.length > 1 ? `
+                <button type="button" class="btn-copy-schedule" data-copy-v-days="${g.idx}" title="Copy Day 1 vehicle schedule &amp; locations to all days">Copy Day 1 to all days</button>
+              ` : ''}
               ${g.idx === 0 && guests.length > 1 ? `
                 <button type="button" class="btn-copy-schedule" data-copy-vehicle-all title="Copy Guest 1 vehicle schedule & locations to all next guests">Copy to next guest${guests.length > 2 ? 's' : ''}</button>
               ` : ''}
@@ -1520,7 +1743,7 @@ function renderDailyArrangements() {
                           <input type="radio" id="vp_${g.idx}_${d.key}_0" name="vp_${g.idx}_${d.key}" value="0" data-v-pickup-no data-gidx="${g.idx}" data-dkey="${d.key}" ${!st.p ? 'checked' : ''}>
                           <label for="vp_${g.idx}_${d.key}_0">No</label>
                         </div>
-                        ${renderPickupLocationSelector(g.idx, d.key, st.pl, 'Search pickup point…', st.p)}
+                        ${renderPickupLocationSelector(g.idx, d.key, st.pl, 'Search pickup point…', st.p, st.pt)}
                       </td>
                     `;
                   }).join('')}
@@ -1538,7 +1761,7 @@ function renderDailyArrangements() {
                           <input type="radio" id="vd_${g.idx}_${d.key}_0" name="vd_${g.idx}_${d.key}" value="0" data-v-drop-no data-gidx="${g.idx}" data-dkey="${d.key}" ${!st.d ? 'checked' : ''}>
                           <label for="vd_${g.idx}_${d.key}_0">No</label>
                         </div>
-                        ${renderDropLocationMultiSelector(g.idx, d.key, st.dl, 'Search drop destination…', st.d)}
+                        ${renderDropLocationMultiSelector(g.idx, d.key, st.dl, 'Search drop destination…', st.d, st.dt)}
                       </td>
                     `;
                   }).join('')}
@@ -1561,6 +1784,14 @@ function renderDailyArrangements() {
           <div class="arr-card-head">
             <div class="arr-card-title food"><span style="font-size:15px">🍽️</span> Guest ${g.idx + 1}: ${escapeHtml(g.name)}</div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${g.isLongStay && g.days.length > 1 ? `
+                <label class="auto-copy-pill food" title="Stay is over 5 days: Day 1 food arrangement copies automatically to all days">
+                  <input type="checkbox" data-auto-copy-f="${g.idx}" ${isAutoCopyEnabled('f', g) ? 'checked' : ''}> Auto-copy Day 1 (&gt;5 days)
+                </label>
+              ` : ''}
+              ${g.days.length > 1 ? `
+                <button type="button" class="btn-copy-schedule food" data-copy-f-days="${g.idx}" title="Copy Day 1 food schedule &amp; locations to all days">Copy Day 1 to all days</button>
+              ` : ''}
               ${g.idx === 0 && guests.length > 1 ? `
                 <button type="button" class="btn-copy-schedule food" data-copy-food-all title="Copy Guest 1 food schedule & locations to all next guests">Copy to next guest${guests.length > 2 ? 's' : ''}</button>
               ` : ''}
@@ -1679,8 +1910,20 @@ function updateArrangementsVisibility() {
   if (tWrap) tWrap.style.display = tYes ? "block" : "none";
 }
 
+function _handleVehicleTimeInput(target) {
+  if (!target.matches("[data-v-pickup-time], [data-v-drop-time]")) return false;
+  const gidx = target.dataset.gidx, dkey = target.dataset.dkey;
+  const k = `${gidx}_${dkey}`;
+  vehicleState[k] = vehicleState[k] || {};
+  const key = target.hasAttribute("data-v-pickup-time") ? "pt" : "dt";
+  vehicleState[k][key] = (target.value || "").trim();
+  handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
+  return true;
+}
+
 // Track vehicle and food input/toggle changes
 document.addEventListener("change", (e) => {
+  if (_handleVehicleTimeInput(e.target)) return;
 
   // Full day toggle in Vehicle
   if (e.target.matches("[data-v-fullday], [data-v-fullday-no]")) {
@@ -1717,6 +1960,7 @@ document.addEventListener("change", (e) => {
     const locWrap = td ? td.querySelector(".arr-loc-wrap") : null;
     if (locWrap) locWrap.style.display = vehicleState[k].p ? "block" : "none";
     const locInput = td ? td.querySelector("input[type=text]") : null;
+    handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
     if (locInput && vehicleState[k].p) locInput.focus();
   }
 
@@ -1738,6 +1982,7 @@ document.addEventListener("change", (e) => {
     const locWrap = td ? td.querySelector(".arr-loc-wrap") : null;
     if (locWrap) locWrap.style.display = vehicleState[k].d ? "block" : "none";
     const locInput = td ? td.querySelector("input[type=text]") : null;
+    handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
     if (locInput && vehicleState[k].d) locInput.focus();
   }
 
@@ -1759,6 +2004,7 @@ document.addEventListener("change", (e) => {
     const locWrap = td ? td.querySelector(".arr-loc-wrap") : null;
     if (locWrap) locWrap.style.display = foodState[k].m ? "block" : "none";
     const locInput = td ? td.querySelector("input[type=text]") : null;
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
     if (locInput && foodState[k].m) locInput.focus();
   }
 
@@ -1780,6 +2026,7 @@ document.addEventListener("change", (e) => {
     const locWrap = td ? td.querySelector(".arr-loc-wrap") : null;
     if (locWrap) locWrap.style.display = foodState[k].e ? "block" : "none";
     const locInput = td ? td.querySelector("input[type=text]") : null;
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
     if (locInput && foodState[k].e) locInput.focus();
   }
 
@@ -1801,7 +2048,20 @@ document.addEventListener("change", (e) => {
     const locWrap = td ? td.querySelector(".arr-loc-wrap") : null;
     if (locWrap) locWrap.style.display = foodState[k].n ? "block" : "none";
     const locInput = td ? td.querySelector("input[type=text]") : null;
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
     if (locInput && foodState[k].n) locInput.focus();
+  }
+
+  if (e.target.matches("[data-auto-copy-v], [data-auto-copy-f]")) {
+    const isV = e.target.hasAttribute("data-auto-copy-v");
+    const kind = isV ? "v" : "f";
+    const gidx = Number(e.target.getAttribute(`data-auto-copy-${kind}`));
+    autoCopyPref[kind][gidx] = e.target.checked;
+    if (e.target.checked) {
+      syncInputsToState();
+      copyKindDay1ToAllDays(kind, gidx, { syncDomOnly: false });
+    }
+    return;
   }
 
   if (e.target.name === "g_arrival") {
@@ -1847,56 +2107,74 @@ document.addEventListener("input", (e) => {
     const k = `${gidx}_${dkey}`;
     vehicleState[k] = vehicleState[k] || {};
     vehicleState[k].fdl = e.target.value.trim();
+    handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
   }
   if (e.target.matches("[data-v-pickup-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     vehicleState[k] = vehicleState[k] || {};
     vehicleState[k].pl = e.target.value.trim();
+    handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
   }
+  if (_handleVehicleTimeInput(e.target)) return;
   if (e.target.matches("[data-v-drop-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     vehicleState[k] = vehicleState[k] || {};
     vehicleState[k].dl = e.target.value.trim();
+    handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
   }
   if (e.target.matches("[data-f-fullday-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     foodState[k] = foodState[k] || {};
     foodState[k].fdl = e.target.value.trim();
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
   }
   if (e.target.matches("[data-f-morning-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     foodState[k] = foodState[k] || {};
     foodState[k].ml = e.target.value.trim();
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
   }
   if (e.target.matches("[data-f-evening-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     foodState[k] = foodState[k] || {};
     foodState[k].el = e.target.value.trim();
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
   }
   if (e.target.matches("[data-f-night-loc]")) {
     const gidx = e.target.dataset.gidx, dkey = e.target.dataset.dkey;
     const k = `${gidx}_${dkey}`;
     foodState[k] = foodState[k] || {};
     foodState[k].nl = e.target.value.trim();
+    handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
   }
 });
 
-// Sync all typed and selected location inputs into state before actions
+// Sync all typed and selected location/time inputs into state before actions
 function syncInputsToState() {
   document.querySelectorAll("[data-v-pickup-loc]").forEach(inp => {
     const k = `${inp.dataset.gidx}_${inp.dataset.dkey}`;
     vehicleState[k] = vehicleState[k] || {};
     vehicleState[k].pl = inp.value.trim();
   });
+  document.querySelectorAll("[data-v-pickup-time]").forEach(inp => {
+    const k = `${inp.dataset.gidx}_${inp.dataset.dkey}`;
+    vehicleState[k] = vehicleState[k] || {};
+    vehicleState[k].pt = (inp.value || "").trim();
+  });
   document.querySelectorAll("[data-v-drop-loc]").forEach(inp => {
     const k = `${inp.dataset.gidx}_${inp.dataset.dkey}`;
     vehicleState[k] = vehicleState[k] || {};
     vehicleState[k].dl = inp.value.trim();
+  });
+  document.querySelectorAll("[data-v-drop-time]").forEach(inp => {
+    const k = `${inp.dataset.gidx}_${inp.dataset.dkey}`;
+    vehicleState[k] = vehicleState[k] || {};
+    vehicleState[k].dt = (inp.value || "").trim();
   });
   document.querySelectorAll("[data-f-morning-loc]").forEach(inp => {
     const k = `${inp.dataset.gidx}_${inp.dataset.dkey}`;
@@ -1944,8 +2222,10 @@ function copyVehicleData(fromIdx, toIdx) {
         fd: !!src.fd,
         p: !!src.p,
         pl: src.pl || "",
+        pt: src.pt || "",
         d: !!src.d,
-        dl: src.dl || ""
+        dl: src.dl || "",
+        dt: src.dt || ""
       };
     }
   });
@@ -2023,6 +2303,18 @@ document.getElementById("copyDates").addEventListener("click", () => {
 });
 
 document.addEventListener("click", (e) => {
+  // Copy Day 1 vehicle or food arrangement to all days of this guest
+  const copyDaysBtn = e.target.closest("[data-copy-v-days], [data-copy-f-days]");
+  if (copyDaysBtn) {
+    const isV = copyDaysBtn.hasAttribute("data-copy-v-days");
+    const kind = isV ? "v" : "f";
+    const gidx = parseInt(copyDaysBtn.getAttribute(`data-copy-${kind}-days`), 10);
+    syncInputsToState();
+    copyKindDay1ToAllDays(kind, gidx, { syncDomOnly: false });
+    flashCopiedButton(`[data-copy-${kind}-days="${gidx}"]`, "✓ Copied to all days!");
+    return;
+  }
+
   // Copy vehicle from Guest 1 to this guest
   const copyVFromBtn = e.target.closest("[data-copy-vehicle-from]");
   if (copyVFromBtn) {
@@ -2197,7 +2489,20 @@ if (reqForm) {
       }
     }
 
+    syncInputsToState();
     const guests = getGuestsData();
+
+    const _fmtTime = (hhmm) => {
+      if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm || "";
+      const [hRaw, m] = hhmm.split(":").map(Number);
+      const ampm = hRaw >= 12 ? "PM" : "AM";
+      const h12 = hRaw % 12 || 12;
+      return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${ampm}`;
+    };
+    const _fmtLocTime = (label, loc, tm) => {
+      const bits = [loc, tm ? _fmtTime(tm) : ""].filter(Boolean);
+      return bits.length ? `${label} (${bits.join(" · ")})` : label;
+    };
 
     // 1. Synthesize vehicle note
     const needVehicleYes = document.querySelector("#need_vehicle1")?.checked;
@@ -2211,8 +2516,8 @@ if (reqForm) {
           if (st && (st.fd || st.p || st.d)) {
             const parts = [];
             if (st.fd) parts.push("Full day" + (st.fdl ? ` (${st.fdl})` : ""));
-            if (st.p) parts.push("Pickup" + (st.pl ? ` (${st.pl})` : ""));
-            if (st.d) parts.push("Drop" + (st.dl ? ` (${st.dl})` : ""));
+            if (st.p) parts.push(_fmtLocTime("Pickup", st.pl, st.pt));
+            if (st.d) parts.push(_fmtLocTime("Drop", st.dl, st.dt));
             if (parts.length) {
               gLines.push(`  • ${d.label}${d.subLabel ? ' (' + d.subLabel + ')' : ''}: ${parts.join(", ")}`);
             }
@@ -3129,6 +3434,7 @@ function toggleDropOption(gidx, dkey, item) {
   if (activeFloatingTarget && activeFloatingTarget.type === 'drop' && activeFloatingTarget.gidx === gidx && activeFloatingTarget.dkey === dkey) {
     renderFloatingMenu();
   }
+  handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
 }
 
 function setPickupLocation(gidx, dkey, item) {
@@ -3148,6 +3454,7 @@ function setPickupLocation(gidx, dkey, item) {
   }
 
   closeFloatingMenu();
+  handleDayEditPropagation("v", gidx, dkey, { syncDomOnly: true });
 }
 
 function setFoodLocation(meal, gidx, dkey, item) {
@@ -3168,6 +3475,7 @@ function setFoodLocation(meal, gidx, dkey, item) {
   }
 
   closeFloatingMenu();
+  handleDayEditPropagation("f", gidx, dkey, { syncDomOnly: true });
 }
 
 function renderFloatingMenu() {

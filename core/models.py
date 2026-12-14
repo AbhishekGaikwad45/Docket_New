@@ -1,5 +1,6 @@
 """Platform tables shared by every app: people, hierarchy, app access, approvals, activity."""
 import json
+import re
 from datetime import datetime
 
 from sqlalchemy import inspect, text
@@ -61,8 +62,9 @@ class Employee(db.Model):
     # Set when an admin edits the manager by hand, so the next sync won't overwrite it.
     manager_locked = db.Column(db.Boolean, default=False, nullable=False)
 
-    password_hash = db.Column(db.String(255))  # only for local accounts (super admins)
+    password_hash = db.Column(db.String(255))  # only for local accounts (super admins / site admins)
     is_superadmin = db.Column(db.Boolean, default=False, nullable=False)
+    is_site_admin = db.Column(db.Boolean, default=False, nullable=False)
 
     last_synced_at = db.Column(db.DateTime)
     last_login_at = db.Column(db.DateTime)
@@ -90,6 +92,15 @@ class Employee(db.Model):
     def belongs_to_site(self, site_id):
         if not site_id:
             return True
+        return site_id in self.all_site_ids
+
+    def is_admin_for_site(self, site_id=None):
+        if self.is_superadmin:
+            return True
+        if not self.is_site_admin:
+            return False
+        if not site_id:
+            return bool(self.all_site_ids)
         return site_id in self.all_site_ids
 
     @property
@@ -131,12 +142,52 @@ def emp_in_site(site_id, include_unassigned=False):
     return cond
 
 
+def site_admin_id_for(site):
+    """Derive a clean site admin login ID from site.name (e.g. JSW Dharamtar -> admin_dharamtar)."""
+    raw = re.sub(r"^jsw\s+", "", (getattr(site, "name", "") or "").strip(), flags=re.I)
+    raw = re.sub(r"\s+port$", "", raw, flags=re.I).strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_") or str(getattr(site, "code", "") or getattr(site, "id", "site")).lower()
+    return f"admin_{slug}"
+
+
+def ensure_site_admin_account(site, password="admin123"):
+    """Ensure a default Site Admin account exists for site and return it."""
+    emp_id = site_admin_id_for(site)
+    emp = db.session.get(Employee, emp_id)
+    if emp is None:
+        emp = Employee(
+            employee_id=emp_id,
+            name=f"{site.name} Admin",
+            designation="Site Administrator",
+            site_id=site.id,
+            status="Active",
+            source="manual",
+            is_superadmin=False,
+            is_site_admin=True,
+        )
+        emp.set_password(password)
+        db.session.add(emp)
+    else:
+        emp.is_site_admin = True
+        if site.id not in emp.all_site_ids:
+            if not emp.site_id:
+                emp.site_id = site.id
+            emp.sites.append(site)
+        if not emp.password_hash:
+            emp.set_password(password)
+    return emp
+
+
 def ensure_employee_sites_ready():
-    """Create employee_sites on older databases that have not yet run alembic upgrade."""
+    """Ensure employee_sites and is_site_admin exist on older databases before alembic runs."""
     try:
         insp = inspect(db.engine)
         if not insp.has_table("employees") or not insp.has_table("sites"):
             return
+        emp_cols = {c["name"] for c in insp.get_columns("employees")}
+        if "is_site_admin" not in emp_cols:
+            db.session.execute(text("ALTER TABLE employees ADD COLUMN is_site_admin BOOLEAN NOT NULL DEFAULT 0"))
+            db.session.commit()
         if not insp.has_table("employee_sites"):
             employee_sites.create(db.engine, checkfirst=True)
             db.session.execute(text(
