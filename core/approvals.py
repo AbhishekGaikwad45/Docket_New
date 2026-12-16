@@ -90,7 +90,8 @@ def send_approval_request_email(task, record, earlier_info=""):
     app_desig = (applicant.designation if applicant else "") or "-"
     view_url = f"{base_url}{_url(record)}"
 
-    # Requisition details for guest_house
+    summary_rows = getattr(record, "email_summary_rows", None)
+    # Requisition details for guest_house / generic modules
     visit_type = getattr(record, "visit_type", "")
     purpose = getattr(record, "purpose", "")
     guests_list = getattr(record, "guests", [])
@@ -106,7 +107,24 @@ def send_approval_request_email(task, record, earlier_info=""):
     if getattr(record, "need_vehicle", False): req_items.append("Vehicle")
     if getattr(record, "need_food", False): req_items.append("Food")
     if getattr(record, "need_ticket", False): req_items.append("Tickets")
-    req_str = ", ".join(req_items) if req_items else "Standard"
+    req_str = ", ".join(req_items) if req_items else ("Standard" if not summary_rows else "")
+
+    extra_plain = ""
+    extra_html = ""
+    if summary_rows:
+        extra_plain = "\n".join(f"{k}: {v}" for k, v in summary_rows if v) + "\n"
+        extra_html = "".join(
+            f"<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>{k}:</td>"
+            f"<td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>{v}</td></tr>"
+            for k, v in summary_rows if v
+        )
+    else:
+        extra_plain = f"Dates: {arr_str} to {dep_str} ({guest_count} guest{'s' if guest_count != 1 else ''})\nRequirements: {req_str}\n"
+        extra_html = (
+            ("<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Visit Purpose:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + (visit_type + (" - " + purpose if purpose else "")) + "</td></tr>" if visit_type else "")
+            + ("<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Guests & Dates:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + f"{guest_count} guest(s) · {arr_str} to {dep_str}" + "</td></tr>" if guest_count else "")
+            + ("<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Requirements:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + req_str + "</td></tr>" if req_str else "")
+        )
 
     for person in candidates:
         if not person.email:
@@ -122,8 +140,7 @@ def send_approval_request_email(task, record, earlier_info=""):
             f"A requisition is pending your approval at level: {task.label}{earlier_info}.\n\n"
             f"Request No: {req_no}\n"
             f"Applicant: {app_name} ({app_desig} · {app_dept})\n"
-            f"Dates: {arr_str} to {dep_str} ({guest_count} guest{'s' if guest_count != 1 else ''})\n"
-            f"Requirements: {req_str}\n\n"
+            f"{extra_plain}\n"
             f"To APPROVE directly from this email:\n{approve_url}\n\n"
             f"To REJECT directly from this email:\n{reject_url}\n\n"
             f"Or view details in One Nest:\n{view_url}\n\n"
@@ -150,9 +167,7 @@ def send_approval_request_email(task, record, earlier_info=""):
                 <td style="padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;">Applicant:</td>
                 <td style="padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;"><b>{app_name}</b> ({app_desig} · {app_dept})</td>
               </tr>
-              {"<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Visit Purpose:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + (visit_type + (" - " + purpose if purpose else "")) + "</td></tr>" if visit_type else ""}
-              {"<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Guests & Dates:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + f"{guest_count} guest(s) · {arr_str} to {dep_str}" + "</td></tr>" if guest_count else ""}
-              {"<tr><td style='padding: 9px 14px; font-weight: 600; color: #64748b; border-bottom: 1px solid #e2e8f0;'>Requirements:</td><td style='padding: 9px 14px; color: #0f172a; border-bottom: 1px solid #e2e8f0;'>" + req_str + "</td></tr>" if req_str else ""}
+              {extra_html}
             </table>
 
             <div style="text-align: center; margin: 28px 0 20px;">
@@ -286,15 +301,28 @@ def summarize_covered_employees(covered_map):
     return summary
 
 
+def _nodes_for_site(app_code, site_id=None):
+    """Fetch ApprovalNodes for app_code on site_id, falling back to chart_fallback_app when empty."""
+    def _query_for(code):
+        q = ApprovalNode.query.filter_by(app_code=code)
+        if site_id:
+            sn = q.filter_by(site_id=site_id).all()
+            return sn if sn else q.filter(ApprovalNode.site_id.is_(None)).all()
+        return q.all()
+
+    nodes = _query_for(app_code)
+    if not nodes:
+        appdef = APPS.get(app_code)
+        fallback = getattr(appdef, "chart_fallback_app", None) if appdef else None
+        if fallback:
+            nodes = _query_for(fallback)
+    return nodes
+
+
 def route(app_code, applicant, site_id=None):
     """Boxes from the entry point up to the top, or raise ApprovalError. [] when the app has no chart."""
-    nodes_q = ApprovalNode.query.filter_by(app_code=app_code)
     applicant_site_id = site_id or getattr(applicant, "site_id", None)
-    if applicant_site_id:
-        site_nodes = nodes_q.filter_by(site_id=applicant_site_id).all()
-        nodes = site_nodes if site_nodes else nodes_q.filter(ApprovalNode.site_id.is_(None)).all()
-    else:
-        nodes = nodes_q.all()
+    nodes = _nodes_for_site(app_code, site_id=applicant_site_id)
     if not nodes:
         return []
     mine = [n for n in nodes if applicant in n.members]

@@ -118,23 +118,32 @@
             <td>Applicant:</td>
             <td><b>{{ applicant_name }}</b> ({{ applicant_desig }} · {{ applicant_dept }})</td>
           </tr>
-          {% if visit_type %}
-          <tr>
-            <td>Visit Purpose:</td>
-            <td>{{ visit_type }}{% if purpose %} - {{ purpose }}{% endif %}</td>
-          </tr>
-          {% endif %}
-          {% if dates_str %}
-          <tr>
-            <td>Dates & Guests:</td>
-            <td>{{ dates_str }}</td>
-          </tr>
-          {% endif %}
-          {% if req_str %}
-          <tr>
-            <td>Requirements:</td>
-            <td>{{ req_str }}</td>
-          </tr>
+          {% if summary_rows %}
+            {% for label, val in summary_rows if val %}
+            <tr>
+              <td>{{ label }}:</td>
+              <td>{{ val }}</td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            {% if visit_type %}
+            <tr>
+              <td>Visit Purpose:</td>
+              <td>{{ visit_type }}{% if purpose %} - {{ purpose }}{% endif %}</td>
+            </tr>
+            {% endif %}
+            {% if dates_str %}
+            <tr>
+              <td>Dates & Guests:</td>
+              <td>{{ dates_str }}</td>
+            </tr>
+            {% endif %}
+            {% if req_str %}
+            <tr>
+              <td>Requirements:</td>
+              <td>{{ req_str }}</td>
+            </tr>
+            {% endif %}
           {% endif %}
           {% if earlier_info %}
           <tr>

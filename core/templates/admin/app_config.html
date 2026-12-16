@@ -312,10 +312,17 @@
       </div>
       <p class="help" style="margin-top:-6px">Approvals run <b>bottom to top</b>. Dragging an <b>HOD</b> into a level below <b>Admin Head</b> automatically links all active employees (Staff &amp; Associates) from that HOD's department.
         Unit Head and Admin Head levels stay fixed. Changes apply to new submissions; requests already in approval keep their approvers.</p>
+      {% if inherited_chart_app %}
+      <div class="flash flash-info" style="margin:8px 0 12px">
+        Using the shared org chart from <b>{{ inherited_chart_app.name }}</b>
+        (<a href="{{ url_for('admin.app_config', code=inherited_chart_app.code, tab='approvals') }}">edit shared org chart</a>).
+        Click <b>+ Top level</b> only if you want a separate chart for {{ app.name }}.
+      </div>
+      {% endif %}
       {% if roots %}<div class="org-top-scroll" id="orgTopScroll" hidden><div id="orgTopScrollInner"></div></div>{% endif %}
       <div class="org-scroll" id="orgScroll">
         {% if roots %}
-          <div class="org-stage" id="orgStage">
+          <div class="org-stage" id="orgStage" style="{{ 'pointer-events:none;opacity:.9' if inherited_chart_app }}">
             <div class="org-canvas" id="orgCanvas">
               <ul class="org">{% for r in roots %}{{ box(r) }}{% endfor %}</ul>
             </div>

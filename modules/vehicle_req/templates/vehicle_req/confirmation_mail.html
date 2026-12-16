@@ -1,0 +1,23 @@
+<div style="font-family:Arial,sans-serif;max-width:620px;margin:0 auto;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden">
+  <div style="background:#16a34a;color:#fff;padding:18px 22px">
+    <div style="font-size:11px;text-transform:uppercase;opacity:.9">{{ req.site.name if req.site else 'One Nest' }} · Vehicle Requisition Confirmed</div>
+    <h2 style="margin:4px 0 0;font-size:18px">{{ req.req_no }} · Vehicle: {{ req.vehicle_no }}</h2>
+  </div>
+  <div style="padding:20px 22px;color:#0f172a;font-size:14px">
+    <p>Vehicle booking <b>{{ req.req_no }}</b> ({{ req.request_type }}) has been approved and confirmed:</p>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;margin:14px 0">
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc;width:35%"><b>Requestor</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.requestor_name }} ({{ req.employee_code }} · {{ req.department or '-' }})</td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Travel Date &amp; Time</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Route</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.pickup_location }} &rarr; {{ req.destination }}</td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Passengers</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.passenger_count }}{% if req.passenger_names %} ({{ req.passenger_names }}){% endif %}</td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Vehicle Number</b></td><td style="padding:7px;border:1px solid #e2e8f0"><b>{{ req.vehicle_no }}</b></td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Driver</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.driver_name or '-' }} ({{ req.driver_phone or '-' }})</td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Vendor / Duty Slip</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.vendor_name or '-' }} · Slip: <b>{{ req.duty_slip_no or '-' }}</b></td></tr>
+      <tr><td style="padding:7px;border:1px solid #e2e8f0;background:#f8fafc"><b>Cost Account</b></td><td style="padding:7px;border:1px solid #e2e8f0">{{ req.cost_account }}{% if req.cost_center %} ({{ req.cost_center }}){% endif %}{% if req.personal_charge %} · Rs. {{ req.personal_charge }}/-{% endif %}</td></tr>
+    </table>
+    <div style="text-align:center;margin:20px 0">
+      <a href="{{ ticket_url }}" style="background:#0284c7;color:#fff;padding:10px 22px;text-decoration:none;border-radius:6px;font-weight:700">View / Download Ticket</a>
+      <a href="{{ view_url }}" style="margin-left:8px;color:#0284c7">Open Requisition &rarr;</a>
+    </div>
+  </div>
+</div>

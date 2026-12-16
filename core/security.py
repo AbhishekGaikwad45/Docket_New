@@ -28,8 +28,9 @@ def init_app(app):
 
     @app.before_request
     def _load_user_and_guard():
+        g.pop("_perm_cache", None)
         g.user = db.session.get(Employee, session["emp_id"]) if "emp_id" in session else None
-        if g.user is not None and not (g.user.is_active or g.user.is_superadmin):
+        if g.user is not None and not (g.user.is_active or g.user.is_superadmin or g.user.is_site_admin):
             session.clear()
             g.user = None
             flash("Your account is inactive.", "error")
@@ -134,11 +135,11 @@ def permission_required(app_code, *perms):
         @wraps(view)
         def wrapped(*args, **kwargs):
             from core.access import can
-            from core.registry import get_setting
+            from core.registry import is_app_enabled_for_site
             if not any(can(g.user, app_code, p) for p in perms):
                 abort(403)
-            if not get_setting(app_code, "enabled") and not can(g.user, app_code, "admin"):
-                flash("This application is currently switched off.", "error")
+            if not is_app_enabled_for_site(app_code, g.get("site_id")) and not (app_code not in ("guest_house", "vehicle_req") and can(g.user, app_code, "admin")):
+                flash("This application is not enabled for the selected site.", "error")
                 return redirect(url_for("main.home"))
             return view(*args, **kwargs)
         return wrapped

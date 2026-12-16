@@ -28,6 +28,18 @@ from .models import (BOOKED, EXPENSES_BY, STATUSES, STAY_TYPES, TRIP_TYPES, VISI
 
 CODE = "guest_house"
 bp = Blueprint(CODE, __name__, template_folder="templates")
+
+
+@bp.before_request
+def _enforce_site_enabled():
+    if request.endpoint in ("guest_house.arrangement_email_action",):
+        return None
+    from core.registry import is_app_enabled_for_site
+    sid = g.get("site_id")
+    if sid and not is_app_enabled_for_site(CODE, sid):
+        flash("Guest Requisition is not enabled for this site. Super Admin can enable it under Administration -> Sites.", "error")
+        return redirect(url_for("main.home"))
+    return None
 NEEDS = ("need_guest_house", "need_hotel", "need_vehicle", "need_food", "need_ticket")
 
 
@@ -1057,6 +1069,20 @@ def desk():
         Trip.start < window_end
     ).all()
 
+    vr_bookings = []
+    try:
+        from modules.vehicle_req.models import VehicleRequest, VR_BOOKED_STATUSES
+        vr_q = VehicleRequest.query.filter(
+            VehicleRequest.vehicle_source == "company",
+            VehicleRequest.vehicle_id.isnot(None),
+            VehicleRequest.status.in_(VR_BOOKED_STATUSES),
+        )
+        if site_id:
+            vr_q = vr_q.filter(VehicleRequest.site_id == site_id)
+        vr_bookings = [vr for vr in vr_q.all() if vr.booking_span()[1] >= window_start and vr.booking_span()[0] < window_end]
+    except Exception:
+        vr_bookings = []
+
     vehicle_grid = []
     for v in vehicles:
         day_data = []
@@ -1067,9 +1093,13 @@ def desk():
                 t for t in trips
                 if t.source == "company" and t.vehicle_id == v.id and t.start < d_end and t.end > d_start
             ]
+            v_vrs = [
+                vr for vr in vr_bookings
+                if vr.vehicle_id == v.id and vr.booking_span()[0] < d_end and vr.booking_span()[1] > d_start
+            ]
             if not v.is_active:
                 st = "maintenance"
-            elif v_trips:
+            elif v_trips or v_vrs:
                 st = "booked"
             else:
                 st = "vacant"
@@ -1078,7 +1108,8 @@ def desk():
                 "date": d,
                 "is_today": (d == today),
                 "status": st,
-                "trips": v_trips
+                "trips": v_trips,
+                "vr_bookings": v_vrs,
             })
         vehicle_grid.append({
             "vehicle": v,
@@ -1134,6 +1165,7 @@ def desk():
     today_vehicles_booked = sum(
         1 for v in vehicles
         if any(t for t in trips if t.source == "company" and t.vehicle_id == v.id and t.start < today_end and t.end > today_start)
+        or any(vr for vr in vr_bookings if vr.vehicle_id == v.id and vr.booking_span()[0] < today_end and vr.booking_span()[1] > today_start)
     )
     today_vehicles_free = max(0, today_vehicles_total - today_vehicles_booked)
 
@@ -1975,12 +2007,23 @@ def _read_arrangement_fields(req):
             trip.driver_name = trip.driver_name or vehicle.driver_name
             trip.driver_phone = trip.driver_phone or vehicle.driver_phone
             clash = vehicle_conflicts(vehicle.id, trip.start, trip.end, req.id)
+            vr_clash = []
+            try:
+                from modules.vehicle_req.models import vr_vehicle_conflicts
+                vr_clash = vr_vehicle_conflicts(vehicle.id, trip.start, trip.end)
+            except Exception:
+                vr_clash = []
             own = [t for t in new_trips[:-1] if t.vehicle_id == vehicle.id and t.start and t.end
                    and t.start < trip.end and trip.start < t.end]
             if clash:
                 c = clash[0]
                 errors.append(f"Trip {n}: {vehicle.reg_no} is booked for {c.request.req_no} "
                               f"{c.start:%d %b %H:%M}-{c.end:%H:%M}. Pick another vehicle or hire one.")
+            elif vr_clash:
+                vr = vr_clash[0]
+                s, e = vr.booking_span()
+                errors.append(f"Trip {n}: {vehicle.reg_no} is occupied by Vehicle Requisition {vr.req_no} "
+                              f"{s:%d %b %H:%M}-{e:%H:%M}. Pick another vehicle or hire one.")
             elif own:
                 errors.append(f"Trip {n}: {vehicle.reg_no} overlaps another trip in this request.")
         elif not (trip.vendor or trip.hired_vehicle_no):
