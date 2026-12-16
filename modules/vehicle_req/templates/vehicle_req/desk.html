@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Admin Desk · Vehicle Requisition{% endblock %}
+{% block content %}
+{% set heading, active = "Vehicle Requisition Desk", "desk" %}{% include "vehicle_req/_nav.html" %}
+
+<nav class="tabs" style="margin-top:-6px">
+  <a href="?tab=to_arrange" class="{{ 'on' if tab == 'to_arrange' }}">To allocate ({{ to_arrange|length }})</a>
+  <a href="?tab=pending_ah" class="{{ 'on' if tab == 'pending_ah' }}">Awaiting Admin Head ({{ pending_ah|length }})</a>
+  <a href="?tab=arranged" class="{{ 'on' if tab == 'arranged' }}">Confirmed ({{ arranged|length }})</a>
+  <a href="?tab=in_approval" class="{{ 'on' if tab == 'in_approval' }}">In Approval ({{ in_approval|length }})</a>
+  <a href="?tab=completed" class="{{ 'on' if tab == 'completed' }}">Completed ({{ completed|length }})</a>
+</nav>
+
+{% set list_map = {'to_arrange': to_arrange, 'pending_ah': pending_ah, 'arranged': arranged, 'in_approval': in_approval, 'completed': completed} %}
+{% set items = list_map.get(tab, to_arrange) %}
+
+<section class="card">
+  <div class="tbl-wrap"><table class="tbl compact">
+    <thead><tr><th>Req No</th><th>Type</th><th>Requestor</th><th>Travel Date &amp; Time</th><th>Route</th><th>Return</th><th>Vehicle / Duty Slip</th><th></th></tr></thead>
+    <tbody>
+    {% for r in items %}
+      <tr>
+        <td class="mono"><a href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td>
+        <td>{{ r.request_type }}</td>
+        <td>{{ r.requestor_name }}<div class="small muted">{{ r.department or '' }}</div></td>
+        <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>
+        <td>{{ r.pickup_location }} &rarr; {{ r.destination }}</td>
+        <td>{{ 'Yes' if r.return_required else 'No' }}</td>
+        <td class="small">{{ r.vehicle_no or '-' }}{% if r.duty_slip_no %}<br>Slip: {{ r.duty_slip_no }}{% endif %}</td>
+        <td class="right nowrap">
+          {% if r.status in ('approved', 'arranged_pending', 'arranged') %}
+            <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.arrange', req_id=r.id) }}">{{ 'Edit' if r.arranged_at else 'Allocate' }}</a>
+          {% endif %}
+          <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=r.id, download=1) }}">Ticket</a>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="empty">No requisitions in this tab.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <div class="card-head">
+    <h2>Combined Vehicle Occupancy Board (Guest Requisition + Vehicle Requisition)</h2>
+    <form method="get" class="row" style="gap:6px">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="date" name="start" value="{{ start_date.strftime('%Y-%m-%d') }}" style="height:30px">
+      <button class="btn btn-sm">Go</button>
+    </form>
+  </div>
+  <div class="tbl-wrap"><table class="tbl compact">
+    <thead><tr>
+      <th>Vehicle</th>
+      {% for d in dates %}<th style="text-align:center">{{ d.strftime('%d %b') }}</th>{% endfor %}
+    </tr></thead>
+    <tbody>
+    {% for row in vehicle_grid %}
+      <tr>
+        <td><b>{{ row.vehicle.reg_no }}</b><div class="small muted">{{ row.vehicle.model or '' }}</div></td>
+        {% for c in row.days %}
+          <td style="text-align:center;font-size:11px;background:{{ '#fef2f2' if c.status == 'booked' else '#f0fdf4' }}">
+            {% if c.status == 'booked' %}
+              {% for t in c.gh_trips %}<div><span class="badge b-returned">GH</span> {{ t.request.req_no }}</div>{% endfor %}
+              {% for vr in c.vr_bookings %}<div><span class="badge b-arranged">VR</span> {{ vr.req_no }}</div>{% endfor %}
+            {% else %}<span class="muted">Free</span>{% endif %}
+          </td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vehicle Requisition Ticket · {{ req.req_no }}</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 24px; background: #f8fafc; }
+    .ticket { max-width: 820px; margin: 0 auto; background: #fff; border: 2px solid #0f172a; padding: 22px 26px; }
+    .head { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
+    .head h1 { margin: 0; font-size: 19px; letter-spacing: 0.4px; }
+    .sub { font-size: 12px; color: #475569; margin-top: 3px; }
+    .badge { display: inline-block; border: 1px solid #0f172a; padding: 3px 10px; font-weight: 700; font-size: 12px; }
+    h2 { font-size: 13.5px; text-transform: uppercase; background: #e2e8f0; padding: 5px 10px; margin: 14px 0 6px; border: 1px solid #94a3b8; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { border: 1px solid #94a3b8; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; width: 26%; font-weight: 600; }
+    .actions { max-width: 820px; margin: 0 auto 12px; display: flex; gap: 10px; justify-content: flex-end; }
+    .btn { padding: 7px 14px; border: 1px solid #0284c7; background: #0284c7; color: #fff; border-radius: 5px; font-size: 13px; text-decoration: none; cursor: pointer; }
+    .btn.sec { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+    .note { font-size: 11.5px; color: #334155; margin-top: 12px; border-top: 1px dashed #94a3b8; padding-top: 8px; }
+    @media print {
+      body { background: #fff; margin: 0; }
+      .actions { display: none; }
+    }
+  </style>
+</head>
+<body>
+  {% if not is_download %}
+  <div class="actions">
+    <button type="button" class="btn" onclick="window.print()">Print / Save as PDF</button>
+    <a class="btn sec" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id, download=1) }}">Download Ticket HTML</a>
+  </div>
+  {% endif %}
+
+  <div class="ticket">
+    <div class="head">
+      <div>
+        <h1>{{ (req.site.name if req.site else 'JSW Infrastructure')|upper }} — VEHICLE REQUISITION TICKET / DUTY SLIP</h1>
+        <div class="sub">Request Type: <b>{{ req.request_type }}</b> · Status: <b>{{ req.status_label }}</b></div>
+      </div>
+      <div class="badge">{{ req.req_no }}</div>
+    </div>
+
+    <h2>1. Requestor Particulars</h2>
+    <table>
+      <tr><th>Requisition No.</th><td><b>{{ req.req_no }}</b></td><th>Vehicle Required On</th><td>{{ req.required_on.strftime('%d %b %Y') }}</td></tr>
+      <tr><th>Name of Requestor</th><td>{{ req.requestor_name }}</td><th>Employee Code</th><td>{{ req.employee_code }}</td></tr>
+      <tr><th>Department</th><td>{{ req.department or '-' }}</td><th>Designation</th><td>{{ req.designation or '-' }}</td></tr>
+      <tr><th>Contact Number</th><td>{{ req.contact_no or '-' }}</td><th>Cost Responsibility</th><td>{{ req.cost_account }}{% if req.cost_center %} ({{ req.cost_center }}){% endif %}</td></tr>
+    </table>
+
+    <h2>2. Travel Details</h2>
+    <table>
+      <tr><th>Purpose of Travel</th><td colspan="3">{{ req.purpose }}</td></tr>
+      <tr><th>Date of Travel</th><td>{{ req.travel_date.strftime('%d %b %Y') }}</td><th>Reporting Time</th><td>{{ req.reporting_time.strftime('%I:%M %p') }}</td></tr>
+      <tr><th>Pickup Location</th><td>{{ req.pickup_location }}</td><th>Destination</th><td>{{ req.destination }}</td></tr>
+      <tr><th>Return Required</th><td>{{ 'Yes' if req.return_required else 'No' }}</td><th>Return Date &amp; Time</th><td>{{ req.return_at.strftime('%d %b %Y %I:%M %p') if req.return_required and req.return_at else '-' }}</td></tr>
+      <tr><th>No. of Passengers</th><td>{{ req.passenger_count }}</td><th>Passenger Names</th><td>{{ req.passenger_names or '-' }}</td></tr>
+    </table>
+
+    <h2>3. Vehicle Allocation (Administration Use)</h2>
+    <table>
+      <tr><th>Vehicle Number</th><td><b>{{ req.vehicle_no or 'Pending Allocation' }}</b></td><th>Duty Slip No.</th><td><b>{{ req.duty_slip_no or '-' }}</b></td></tr>
+      <tr><th>Driver Name</th><td>{{ req.driver_name or '-' }}</td><th>Driver Contact No.</th><td>{{ req.driver_phone or '-' }}</td></tr>
+      <tr><th>Vendor Name</th><td>{{ req.vendor_name or '-' }}</td><th>Vehicle Reporting Time</th><td>{{ req.vehicle_reporting_time.strftime('%I:%M %p') if req.vehicle_reporting_time else '-' }}</td></tr>
+    </table>
+
+    <h2>4. Approval Details</h2>
+    <table>
+      <tr><th style="width:30%">Stage</th><th style="width:35%">Name / Approver</th><th style="width:15%">Status</th><th style="width:20%">Date</th></tr>
+      <tr><td>Requestor</td><td>{{ req.requestor_name }}</td><td>Submitted</td><td>{{ req.submitted_at.strftime('%d %b %Y %H:%M') if req.submitted_at else '-' }}</td></tr>
+      {% for t in timeline %}
+      <tr><td>{{ t.label }}</td><td>{{ t.acted_by.name if t.acted_by else (t.candidate_people|map(attribute='name')|join(', ')) }}</td><td>{{ t.status|title }}</td><td>{{ t.acted_at.strftime('%d %b %Y %H:%M') if t.acted_at else '-' }}</td></tr>
+      {% endfor %}
+      {% if req.arrangement_approved_by %}
+      <tr><td>Admin Head (Vehicle Confirmation)</td><td>{{ req.arrangement_approved_by.name }}</td><td>Confirmed</td><td>{{ req.arrangement_approved_at.strftime('%d %b %Y %H:%M') if req.arrangement_approved_at else '-' }}</td></tr>
+      {% endif %}
+    </table>
+
+    {% if req.request_type == 'Personal' %}
+    <div class="note">
+      <b>Declaration (Personal Use):</b> Rs. 700/- Single Trip (Jaigarh ↔ Ratnagiri) · Rs. 1400/- Round Trip (w.e.f. 1st Nov 2022).
+      Selected: <b>{{ req.personal_trip_kind }} (Rs. {{ req.personal_charge }}/-)</b> · Signed: {{ req.declaration_signed_name }} ({{ req.declaration_signed_date.strftime('%d %b %Y') if req.declaration_signed_date else '-' }})
+    </div>
+    {% endif %}
+    <div class="note">
+      Note: Vehicle requests should be submitted at least 24 hours in advance. Emergency requests are accommodated subject to vehicle availability and approval.
+    </div>
+  </div>
+</body>
+</html>

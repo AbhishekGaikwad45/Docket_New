@@ -16,7 +16,7 @@ from core.models import (
     ensure_site_admin_account,
     site_admin_id_for,
 )
-from core.registry import APPS, get_setting, set_setting
+from core.registry import APPS, get_setting, is_app_enabled_for_site, set_setting
 from core.security import site_admin_required, superadmin_required
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
@@ -497,7 +497,17 @@ def app_config(code):
     if curr_site_id:
         nodes_q = nodes_q.filter_by(site_id=curr_site_id)
     nodes = nodes_q.order_by(ApprovalNode.position, ApprovalNode.id).all()
+    inherited_chart_app = None
+    if not nodes and getattr(app, "chart_fallback_app", None):
+        inherited_chart_app = APPS.get(app.chart_fallback_app)
+        if inherited_chart_app:
+            fb_q = ApprovalNode.query.filter_by(app_code=inherited_chart_app.code)
+            if curr_site_id:
+                fb_q = fb_q.filter_by(site_id=curr_site_id)
+            nodes = fb_q.order_by(ApprovalNode.position, ApprovalNode.id).all()
     preview_emp = _emp_or_none(request.args.get("preview"))
+    if preview_emp and not g.user.is_superadmin and curr_site_id and not preview_emp.belongs_to_site(curr_site_id):
+        preview_emp = None
     preview = approvals.plan(code, preview_emp, {k: True for k in app.conditions}, site_id=curr_site_id) if preview_emp else None
     people_q = Employee.query.filter_by(status="Active")
     if curr_site_id:
@@ -512,8 +522,8 @@ def app_config(code):
         settings={k: get_setting(code, k, site_id=curr_site_id) for k in app.all_settings},
         roots=[n for n in nodes if n.parent_id is None], nodes=nodes, preview_emp=preview_emp, preview=preview,
         people=people, covered_summary=covered_summary, hod_node_ids=hod_node_ids,
-        guest_houses=guest_houses, hotels=hotels,
-        sites=Site.query.filter_by(is_active=True).order_by(Site.name).all(),
+        guest_houses=guest_houses, hotels=hotels, inherited_chart_app=inherited_chart_app,
+        sites=_admin_allowed_sites(),
         items=ext_items, site=db.session.get(Site, curr_site_id) if curr_site_id else None,
         **ext_ctx,
     )
@@ -730,11 +740,26 @@ def _save_settings(app):
         set_setting(app.code, key, value, site_id=curr_site_id)
 
 
+def _apply_site_modules(site_id, enabled_codes):
+    """Persist per-site enabled state and ensure default 'use -> all' grant when enabled."""
+    for code in ("guest_house", "vehicle_req"):
+        is_on = code in enabled_codes
+        set_setting(code, "enabled", is_on, site_id=site_id)
+        if is_on and not AppGrant.query.filter_by(app_code=code, permission="use", site_id=site_id).first():
+            if not AppGrant.query.filter_by(app_code=code, permission="use", subject_type="all", subject_value="").filter(
+                (AppGrant.site_id == site_id) | (AppGrant.site_id.is_(None))
+            ).first():
+                db.session.add(AppGrant(
+                    site_id=site_id, app_code=code, permission="use", subject_type="all", subject_value=""
+                ))
+
+
 # ---------------------------------------------------------------- sites
 @bp.route("/sites", methods=["GET", "POST"])
 @superadmin_required
 def sites_page():
     from core.models import Site
+    configurable = [APPS[c] for c in ("guest_house", "vehicle_req") if c in APPS]
     if request.method == "POST":
         action = request.form.get("action")
         if action == "create":
@@ -749,6 +774,8 @@ def sites_page():
                 db.session.add(site)
                 db.session.flush()
                 ensure_site_admin_account(site)
+                enabled_codes = set(request.form.getlist("enabled_apps") or ["guest_house"])
+                _apply_site_modules(site.id, enabled_codes)
                 db.session.commit()
                 flash(
                     f"Site '{name}' ({code}) added with site admin '{site_admin_id_for(site)}' (password: admin123). "
@@ -756,6 +783,14 @@ def sites_page():
                     "success",
                 )
                 return redirect(url_for("site_sync.client", site_id=site.id))
+        elif action == "save_modules":
+            site_id = request.form.get("site_id", type=int)
+            site = db.session.get(Site, site_id)
+            if site:
+                enabled_codes = set(request.form.getlist("enabled_apps"))
+                _apply_site_modules(site.id, enabled_codes)
+                db.session.commit()
+                flash(f"Updated enabled applications for {site.name}.", "success")
         elif action == "toggle":
             site_id = request.form.get("site_id", type=int)
             site = db.session.get(Site, site_id)
@@ -776,6 +811,8 @@ def sites_page():
 
     sites = Site.query.order_by(Site.code).all()
     site_admins = {s.id: site_admin_id_for(s) for s in sites}
-    return render_template("admin/sites.html", sites=sites, site_admins=site_admins)
+    site_modules = {s.id: {a.code: is_app_enabled_for_site(a.code, s.id) for a in configurable} for s in sites}
+    return render_template("admin/sites.html", sites=sites, site_admins=site_admins,
+                           configurable_apps=configurable, site_modules=site_modules)
     
 

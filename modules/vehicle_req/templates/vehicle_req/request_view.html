@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}{{ req.req_no }} · Vehicle Requisition{% endblock %}
+{% block content %}
+{% set heading, active = req.req_no, "mine" %}{% include "vehicle_req/_nav.html" %}
+
+<div class="row" style="justify-content:space-between;margin-bottom:12px">
+  <div>
+    <span class="badge {{ req.status_badge }}" style="font-size:13px">{{ req.status_label }}</span>
+    <span class="badge">{{ req.request_type }}</span>
+    {% if req.is_emergency %}<span class="badge b-rejected">Emergency (&lt;24h)</span>{% endif %}
+  </div>
+  <div class="row">
+    <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id) }}" target="_blank">Print Ticket</a>
+    <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id, download=1) }}">Download Ticket</a>
+    {% if req.applicant_id == current_user.employee_id and req.status in ('pending', 'returned') %}
+      <a class="btn btn-sm" href="{{ url_for('vehicle_req.edit_request', req_id=req.id) }}">Edit</a>
+    {% endif %}
+    {% if is_desk and req.status in ('approved', 'arranged_pending', 'arranged') %}
+      <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.arrange', req_id=req.id) }}">{{ 'Edit Allocation' if req.arranged_at else 'Allocate Vehicle' }}</a>
+    {% endif %}
+    {% if is_desk and req.status == 'arranged' %}
+      <form method="post" action="{{ url_for('vehicle_req.complete', req_id=req.id) }}" style="margin:0">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="btn btn-sm">Mark Completed</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if can_decide %}
+<section class="card" style="border-left:4px solid var(--accent);margin-bottom:16px">
+  <h2>Pending Your Approval: {{ task.label }}</h2>
+  <form method="post" action="{{ url_for('vehicle_req.decide', req_id=req.id) }}" class="stack">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="field"><label>Remarks</label><input type="text" name="remarks" placeholder="Optional for approve; required for reject / send back"></div>
+    <div class="row">
+      <button name="action" value="approve" class="btn btn-primary">Approve</button>
+      <button name="action" value="return" class="btn">Send back</button>
+      <button name="action" value="reject" class="btn btn-bad">Reject</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+{% if req.status == 'arranged_pending' and is_admin_head %}
+<section class="card" style="border-left:4px solid #f59e0b;margin-bottom:16px">
+  <h2>Admin Head Confirmation Needed (Allocation v{{ req.arrangement_version }})</h2>
+  <p class="help">Vehicle <b>{{ req.vehicle_no }}</b> ({{ req.vendor_name or '-' }}) · Duty Slip <b>{{ req.duty_slip_no or '-' }}</b></p>
+  <form method="post" action="{{ url_for('vehicle_req.arrangement_decide', req_id=req.id) }}" class="stack">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <div class="field"><input type="text" name="remarks" placeholder="Optional remarks"></div>
+    <div class="row">
+      <button name="action" value="approve" class="btn btn-primary">Approve &amp; Send Confirmation Emails</button>
+      <button name="action" value="return" class="btn">Return to Admin Desk</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+<div class="grid g2">
+  <section class="card">
+    <h2>1. Requestor Particulars</h2>
+    <dl class="kv">
+      <dt>Requisition No.</dt><dd class="mono">{{ req.req_no }}</dd>
+      <dt>Request Type</dt><dd>{{ req.request_type }}</dd>
+      <dt>Vehicle Required On</dt><dd>{{ req.required_on.strftime('%d %b %Y') }}</dd>
+      <dt>Requestor</dt><dd>{{ req.requestor_name }} ({{ req.employee_code }})</dd>
+      <dt>Department</dt><dd>{{ req.department or '-' }}</dd>
+      <dt>Designation</dt><dd>{{ req.designation or '-' }}</dd>
+      <dt>Contact Number</dt><dd>{{ req.contact_no or '-' }}</dd>
+      <dt>Cost Responsibility</dt><dd>{{ req.cost_account }}{% if req.cost_center %} · Cost Center: {{ req.cost_center }}{% endif %}{% if req.personal_charge %} · Rs. {{ req.personal_charge }}/- ({{ req.personal_trip_kind }}){% endif %}</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>2. Travel Details</h2>
+    <dl class="kv">
+      <dt>Purpose of Travel</dt><dd>{{ req.purpose }}</dd>
+      <dt>Date &amp; Time of Travel</dt><dd>{{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</dd>
+      <dt>Pickup Location</dt><dd>{{ req.pickup_location }}</dd>
+      <dt>Destination</dt><dd>{{ req.destination }}</dd>
+      <dt>Return Required</dt><dd>{{ 'Yes' if req.return_required else 'No' }}{% if req.return_required and req.return_at %} ({{ req.return_at.strftime('%d %b %Y %I:%M %p') }}){% endif %}</dd>
+      <dt>Passengers</dt><dd>{{ req.passenger_count }}{% if req.passenger_names %} — {{ req.passenger_names }}{% endif %}</dd>
+      {% if req.is_emergency %}<dt>Emergency Reason</dt><dd>{{ req.emergency_reason or '-' }}</dd>{% endif %}
+    </dl>
+  </section>
+</div>
+
+<section class="card" style="margin-top:16px">
+  <h2>6. Vehicle Allocation (Administration Use)</h2>
+  {% if req.vehicle_no %}
+  <dl class="kv">
+    <dt>Vehicle Source</dt><dd>{{ 'Company Master' if req.vehicle_source == 'company' else 'Hired' }}</dd>
+    <dt>Vehicle Number</dt><dd><b>{{ req.vehicle_no }}</b></dd>
+    <dt>Driver Name</dt><dd>{{ req.driver_name or '-' }}</dd>
+    <dt>Driver Contact No.</dt><dd>{{ req.driver_phone or '-' }}</dd>
+    <dt>Vendor Name</dt><dd>{{ req.vendor_name or '-' }}{% if req.vendor_email %} ({{ req.vendor_email }}){% endif %}</dd>
+    <dt>Duty Slip No.</dt><dd><b>{{ req.duty_slip_no or '-' }}</b></dd>
+    <dt>Vehicle Reporting Time</dt><dd>{{ req.vehicle_reporting_time.strftime('%I:%M %p') if req.vehicle_reporting_time else '-' }}</dd>
+    <dt>Desk Remarks</dt><dd>{{ req.desk_remarks or '-' }}</dd>
+  </dl>
+  {% else %}
+    <p class="muted">Not allocated yet.</p>
+  {% endif %}
+</section>
+
+<div class="grid g2" style="margin-top:16px">
+  <section class="card">
+    <h2>Approval Stages</h2>
+    {% for t in timeline %}
+      <div class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
+        <div><b>{{ t.label }}</b><div class="small muted">{{ t.acted_by.name if t.acted_by else (t.candidate_people|map(attribute='name')|join(', ')) }}</div></div>
+        <div class="right"><span class="badge {{ 'b-arranged' if t.status == 'approved' else ('b-rejected' if t.status == 'rejected' else 'b-pending') }}">{{ t.status }}</span>
+          {% if t.acted_at %}<div class="small muted">{{ t.acted_at.strftime('%d %b %H:%M') }}</div>{% endif %}</div>
+      </div>
+    {% else %}<p class="muted">No org chart steps.</p>{% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Activity Log</h2>
+    {% for a in activity %}
+      <div style="padding:5px 0;border-bottom:1px solid var(--border);font-size:13px">
+        <b>{{ a.summary }}</b>
+        <div class="small muted">{{ a.actor.name if a.actor else 'System' }} · {{ a.created_at.strftime('%d %b %Y %H:%M') }}{% if a.detail %} · {{ a.detail }}{% endif %}</div>
+      </div>
+    {% else %}<p class="muted">No activity recorded.</p>{% endfor %}
+  </section>
+</div>
+
+{% if can_cancel %}
+<form method="post" action="{{ url_for('vehicle_req.cancel', req_id=req.id) }}" class="card row" style="margin-top:16px" onsubmit="return confirm('Cancel this vehicle requisition?')">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="text" name="reason" placeholder="Cancellation reason (optional)" style="flex:1">
+  <button class="btn btn-bad">Cancel Requisition</button>
+</form>
+{% endif %}
+{% endblock %}

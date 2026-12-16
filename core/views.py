@@ -197,9 +197,9 @@ def email_approval_action(token):
         remarks = request.form.get("remarks", "").strip()
         try:
             outcome = approvals.act(task, actor, action, remarks=remarks)
-            if task.app_code == "guest_house":
+            if task.app_code in ("guest_house", "vehicle_req"):
                 from core.models import log_activity
-                log_activity("guest_house", record.id, actor, f"Email action: {action.title()} at {task.label}", remarks)
+                log_activity(task.app_code, record.id, actor, f"Email action: {action.title()} at {task.label}", remarks)
             db.session.commit()
             next_step = ""
             if outcome == "pending":
@@ -234,6 +234,7 @@ def email_approval_action(token):
         purpose=purpose,
         dates_str=dates_str,
         req_str=req_str,
+        summary_rows=getattr(record, "email_summary_rows", None),
         earlier_info=earlier_info,
         view_url=view_url,
     )

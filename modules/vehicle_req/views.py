@@ -1,0 +1,1199 @@
+"""Vehicle Requisition: employee Pick-Up / Drop requests, shared Jaigarh org chart approval,
+shared Vehicle & Location masters, bidirectional Guest Requisition conflict guards, and Ticket download.
+"""
+import csv
+import io
+import re
+from datetime import date, datetime, time, timedelta
+
+from flask import (
+    Blueprint,
+    Response,
+    abort,
+    current_app,
+    flash,
+    g,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+
+from core import approvals
+from core.access import can, holder_emails, holders
+from core.db import db
+from core.mail import send_mail
+from core.models import Activity, ApprovalTask, Employee, log_activity
+from core.notify import mark_read, notify
+from core.registry import get_setting, is_app_enabled_for_site
+from core.security import permission_required
+from modules.guest_house.models import GuestRequest, Location, Trip, Vehicle, vehicle_conflicts
+
+from .models import (
+    DEFAULT_TRIP_HOURS,
+    PERSONAL_TARIFFS,
+    REQUEST_TYPES,
+    STATUS_BADGES,
+    STATUS_LABELS,
+    VR_ACTIVE_STATUSES,
+    VR_BOOKED_STATUSES,
+    VehiclePurpose,
+    VehicleRequest,
+    ensure_vr_table_ready,
+    person_guest_house_vehicle_conflict,
+    vr_vehicle_conflicts,
+)
+
+CODE = "vehicle_req"
+bp = Blueprint(CODE, __name__, template_folder="templates")
+
+
+def P(*perms):
+    return permission_required(CODE, *perms)
+
+
+@bp.before_request
+def _enforce_allowed_sites():
+    ensure_vr_table_ready()
+    if request.endpoint == "vehicle_req.arrangement_email_action":
+        return None
+    if not g.get("site") or not is_app_enabled_for_site(CODE, g.site_id):
+        flash("Vehicle Requisition is not enabled for this site. Super Admin can enable it under Administration -> Sites.", "error")
+        return redirect(url_for("main.home"))
+    return None
+
+
+# ---------------------------------------------------------------- helpers
+def _parse_date(val):
+    try:
+        return datetime.strptime((val or "").strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _parse_time(val):
+    try:
+        return datetime.strptime((val or "").strip(), "%H:%M").time()
+    except ValueError:
+        return None
+
+
+def _parse_dt(val):
+    try:
+        return datetime.strptime((val or "").strip(), "%Y-%m-%dT%H:%M")
+    except ValueError:
+        return None
+
+
+def _next_req_no(site_id):
+    prefix = (get_setting(CODE, "request_prefix", site_id=site_id) or "VR").strip() or "VR"
+    year = datetime.now().year
+    like = f"{prefix}-{year}-%"
+    existing = VehicleRequest.query.filter(VehicleRequest.req_no.like(like)).all()
+    max_seq = 0
+    for r in existing:
+        try:
+            max_seq = max(max_seq, int((r.req_no or "").rsplit("-", 1)[-1]))
+        except (TypeError, ValueError):
+            pass
+    return f"{prefix}-{year}-{max_seq + 1:05d}"
+
+
+def _active_locations(site_id):
+    q = Location.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter((Location.site_id == site_id) | (Location.site_id.is_(None)))
+    return q.order_by(Location.point_name).all()
+
+
+def _active_vehicles(site_id):
+    q = Vehicle.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter((Vehicle.site_id == site_id) | (Vehicle.site_id.is_(None)))
+    return q.order_by(Vehicle.reg_no).all()
+
+
+def _active_purposes(site_id):
+    q = VehiclePurpose.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter(VehiclePurpose.site_id == site_id)
+    return q.order_by(VehiclePurpose.name).all()
+
+
+def _desk_recipients(site_id):
+    seen = {}
+    for perm in ("desk", "admin"):
+        for p in holders(CODE, perm, site_id=site_id):
+            seen[p.employee_id] = p
+    return list(seen.values())
+
+
+def _admin_head_recipients(site_id):
+    """Find active Admin Head(s) for site_id from org chart nodes, adminhead grants, or admin fallback."""
+    seen = {}
+    unit_head_ids = set()
+    nodes = approvals._nodes_for_site(CODE, site_id=site_id)
+    for n in nodes:
+        if "unit head" in (n.label or "").lower():
+            for m in n.members:
+                unit_head_ids.add(m.employee_id)
+
+    for n in nodes:
+        if "admin head" in (n.label or "").lower():
+            for m in n.members:
+                if m.is_active and m.employee_id not in unit_head_ids:
+                    seen[m.employee_id] = m
+
+    for perm in ("adminhead",):
+        for app_c in (CODE, "guest_house"):
+            for p in holders(app_c, perm, site_id=site_id):
+                if p.employee_id not in unit_head_ids:
+                    seen.setdefault(p.employee_id, p)
+
+    if not seen:
+        for app_c in (CODE, "guest_house"):
+            for p in holders(app_c, "admin", site_id=site_id):
+                if p.employee_id not in unit_head_ids:
+                    seen.setdefault(p.employee_id, p)
+
+    if not seen:
+        for n in nodes:
+            if "admin head" in (n.label or "").lower():
+                for m in n.members:
+                    if m.is_active:
+                        seen[m.employee_id] = m
+
+    return list(seen.values())
+
+
+def _is_user_admin_head(emp, site_id):
+    if emp is None:
+        return False
+    if emp.is_superadmin or can(emp, CODE, "adminhead", site_id=site_id) or can(emp, CODE, "admin", site_id=site_id):
+        return True
+    return any(h.employee_id == emp.employee_id for h in _admin_head_recipients(site_id))
+
+
+def _security_recipients(site_id):
+    people = holders(CODE, "security", site_id=site_id)
+    extra_emails = holder_emails(CODE, "security", site_id=site_id)
+    return people + [em for em in extra_emails if em]
+
+
+def _get(req_id):
+    req = db.session.get(VehicleRequest, req_id) or abort(404)
+    if g.get("site_id") and req.site_id and req.site_id != g.site_id:
+        abort(403)
+    return req
+
+
+def _can_view(req):
+    if g.user.is_superadmin or req.applicant_id == g.user.employee_id:
+        return True
+    if any(can(g.user, CODE, p) for p in ("desk", "adminhead", "security", "reports", "admin")) or _is_user_admin_head(g.user, req.site_id):
+        return True
+    return ApprovalTask.query.filter(
+        ApprovalTask.app_code == CODE,
+        ApprovalTask.ref_id == req.id,
+        ApprovalTask.candidates.contains(f",{g.user.employee_id},", autoescape=True),
+    ).first() is not None
+
+
+# ---------------------------------------------------------------- registry hooks
+def approval_record(ref_id):
+    return db.session.get(VehicleRequest, ref_id)
+
+
+def badge(emp):
+    sid = getattr(g, "site_id", None)
+    if not is_app_enabled_for_site(CODE, sid):
+        return 0
+    n = len(approvals.pending_for(emp, CODE, site_id=sid))
+    if can(emp, CODE, "desk", site_id=sid) or emp.is_superadmin:
+        q = VehicleRequest.query.filter_by(status="approved")
+        if sid:
+            q = q.filter(VehicleRequest.site_id == sid)
+        n += q.count()
+    if _is_user_admin_head(emp, sid):
+        q = VehicleRequest.query.filter_by(status="arranged_pending")
+        if sid:
+            q = q.filter(VehicleRequest.site_id == sid)
+        n += q.count()
+    return n
+
+
+def user_requests(emp):
+    return VehicleRequest.query.filter_by(applicant_id=emp.employee_id).order_by(VehicleRequest.id.desc()).limit(10).all()
+
+
+def _notify_desk_allocation_needed(req, title=None):
+    """Notify Admin Desk in-app and via email with full request info and NO external link."""
+    desk_targets = _desk_recipients(req.site_id)
+    if not desk_targets:
+        return
+    ret_str = (
+        f"Yes ({req.return_at:%d %b %Y %I:%M %p})"
+        if req.return_required and req.return_at
+        else ("Yes" if req.return_required else "No")
+    )
+    plain = (
+        f"Dear Administration Desk,\n\n"
+        f"Vehicle Requisition {req.req_no} ({req.request_type}) is waiting for allocation in Admin Desk.\n\n"
+        f"Requisition No.: {req.req_no}\n"
+        f"Request Type: {req.request_type} ({req.cost_account})\n"
+        f"Requestor: {req.requestor_name} ({req.employee_code} · {req.department or '-'})\n"
+        f"Contact No.: {req.contact_no or '-'}\n"
+        f"Purpose: {req.purpose}\n"
+        f"Travel Date & Time: {req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}\n"
+        f"Pickup Location: {req.pickup_location}\n"
+        f"Destination: {req.destination}\n"
+        f"Return Required: {ret_str}\n"
+        f"Passengers: {req.passenger_count}" + (f" ({req.passenger_names})" if req.passenger_names else "") + "\n"
+        f"Status: Waiting for allocation in Admin Desk.\n"
+    )
+    rows = [
+        ("Requisition No.", req.req_no),
+        ("Request Type", f"{req.request_type} ({req.cost_account})"),
+        ("Requestor", f"{req.requestor_name} ({req.employee_code} · {req.department or '-'})"),
+        ("Contact No.", req.contact_no or "-"),
+        ("Purpose", req.purpose),
+        ("Travel Date & Time", f"{req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}"),
+        ("Pickup Location", req.pickup_location),
+        ("Destination", req.destination),
+        ("Return Required", ret_str),
+        ("Passengers", f"{req.passenger_count}" + (f" ({req.passenger_names})" if req.passenger_names else "")),
+        ("Status", "Waiting for allocation in Admin Desk"),
+    ]
+    rows_html = "".join(
+        f'<tr><td style="border:1px solid #cbd5e1;padding:7px 12px;background:#f8fafc;font-weight:600;width:32%">{k}</td>'
+        f'<td style="border:1px solid #cbd5e1;padding:7px 12px">{v}</td></tr>'
+        for k, v in rows
+    )
+    desk_html = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;max-width:600px">'
+        '<p style="margin:0 0 10px">Dear Administration Desk,</p>'
+        f'<p style="margin:0 0 14px">Vehicle Requisition <b>{req.req_no}</b> is <b>waiting for allocation in Admin Desk</b>.</p>'
+        f'<table style="border-collapse:collapse;width:100%;font-size:13px;margin:12px 0">{rows_html}</table>'
+        '<p style="margin:14px 0 0;color:#475569;font-size:12.5px">Please open One Nest → Vehicle Requisition → Admin Desk to allocate the vehicle.</p>'
+        '</div>'
+    )
+    notify(
+        desk_targets, CODE, req.id,
+        title=title or f"{req.req_no} waiting for allocation in Admin Desk",
+        url=url_for("vehicle_req.arrange", req_id=req.id),
+        body=plain,
+        kind="action",
+        include_link_in_email=False,
+        html_body=desk_html,
+    )
+
+
+def on_approval(ref_id, outcome, actor, remarks):
+    req = db.session.get(VehicleRequest, ref_id)
+    if req is None:
+        return
+    if outcome == "approved":
+        req.status, req.decided_at = "approved", datetime.now()
+        log_activity(CODE, req.id, actor, "Approved — forwarded to Administration Desk", remarks)
+        notify(
+            [req.applicant], CODE, req.id,
+            title=f"{req.req_no} approved",
+            url=url_for("vehicle_req.request_view", req_id=req.id),
+            body="Your vehicle requisition has been approved and sent to the Administration Desk (waiting for vehicle allocation).",
+            include_link_in_email=False,
+        )
+        _notify_desk_allocation_needed(req, title=f"{req.req_no} approved - waiting for allocation in Admin Desk")
+    elif outcome == "rejected":
+        req.status, req.decided_at = "rejected", datetime.now()
+        log_activity(CODE, req.id, actor, "Rejected", remarks)
+        notify(
+            [req.applicant], CODE, req.id,
+            title=f"{req.req_no} rejected",
+            url=url_for("vehicle_req.request_view", req_id=req.id),
+            body=remarks,
+            include_link_in_email=False,
+        )
+    elif outcome == "returned":
+        req.status = "returned"
+        log_activity(CODE, req.id, actor, "Sent back for changes", remarks)
+        notify(
+            [req.applicant], CODE, req.id,
+            title=f"{req.req_no} sent back",
+            url=url_for("vehicle_req.edit_request", req_id=req.id),
+            body=remarks,
+            kind="action",
+            include_link_in_email=False,
+        )
+
+
+# ---------------------------------------------------------------- emails
+def _make_arr_token(req_id, emp_id, action):
+    s = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "vr-arr-secret"), salt="vr-arrangement-approval")
+    return s.dumps({"req_id": req_id, "emp_id": emp_id, "action": action})
+
+
+def _verify_arr_token(token, max_age=86400 * 14):
+    s = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "vr-arr-secret"), salt="vr-arrangement-approval")
+    try:
+        data = s.loads(token, max_age=max_age)
+    except SignatureExpired:
+        raise ValueError("This arrangement approval link has expired.")
+    except BadSignature:
+        raise ValueError("Invalid or corrupted approval link.")
+    req = db.session.get(VehicleRequest, data.get("req_id")) or abort(404)
+    actor = db.session.get(Employee, data.get("emp_id"))
+    if not actor:
+        raise ValueError("Admin Head account not found.")
+    return req, actor, data.get("action")
+
+
+def _send_admin_head_email(req):
+    heads = _admin_head_recipients(req.site_id)
+    if not heads:
+        return
+    base_url = request.host_url.rstrip("/")
+    view_url = f"{base_url}{url_for('vehicle_req.request_view', req_id=req.id)}"
+    notify(
+        heads, CODE, req.id,
+        title=f"Vehicle Allocation Approval Needed: {req.req_no}",
+        url=url_for('vehicle_req.request_view', req_id=req.id),
+        body=f"{req.vehicle_label} allocated for {req.applicant.name} on {req.travel_date:%d %b %Y}.",
+        kind="action",
+        email=False,
+    )
+    for person in heads:
+        if not person.email:
+            continue
+        t_app = _make_arr_token(req.id, person.employee_id, "approve")
+        t_ret = _make_arr_token(req.id, person.employee_id, "return")
+        approve_url = f"{base_url}{url_for('vehicle_req.arrangement_email_action', token=t_app)}"
+        return_url = f"{base_url}{url_for('vehicle_req.arrangement_email_action', token=t_ret)}"
+        html_body = render_template(
+            "vehicle_req/arrangement_approval_mail.html",
+            req=req, person=person, approve_url=approve_url, return_url=return_url, view_url=view_url,
+        )
+        plain = (
+            f"Dear {person.name},\n\n"
+            f"Admin Desk has allocated a vehicle for {req.req_no} ({req.request_type}) and awaits your approval:\n"
+            f"Requestor: {req.requestor_name} ({req.employee_code})\n"
+            f"Travel: {req.travel_date:%d %b %Y} at {req.reporting_time:%I:%M %p} · {req.pickup_location} -> {req.destination}\n"
+            f"Vehicle: {req.vehicle_no} | Driver: {req.driver_name or '-'} ({req.driver_phone or '-'})\n"
+            f"Duty Slip No.: {req.duty_slip_no or '-'}\n\n"
+            f"Approve & Confirm: {approve_url}\nReturn to Desk: {return_url}\nView: {view_url}\n"
+        )
+        send_mail([person], f"[One Nest] Vehicle Allocation Approval: {req.req_no}", plain, html_body=html_body)
+
+
+def _send_confirmation_emails(req):
+    base_url = request.host_url.rstrip("/") if request else ""
+    ticket_url = f"{base_url}{url_for('vehicle_req.download_ticket', req_id=req.id)}"
+    view_url = f"{base_url}{url_for('vehicle_req.request_view', req_id=req.id)}"
+    html_body = render_template(
+        "vehicle_req/confirmation_mail.html", req=req, ticket_url=ticket_url, view_url=view_url,
+    )
+    plain = (
+        f"Vehicle Requisition Confirmed: {req.req_no}\n\n"
+        f"Request Type: {req.request_type} ({req.cost_account})\n"
+        f"Requestor: {req.requestor_name} ({req.employee_code} · {req.department or '-'})\n"
+        f"Travel: {req.travel_date:%d %b %Y} at {req.reporting_time:%I:%M %p}\n"
+        f"Route: {req.pickup_location} -> {req.destination}\n"
+        f"Vehicle No.: {req.vehicle_no}\n"
+        f"Driver: {req.driver_name or '-'} ({req.driver_phone or '-'})\n"
+        f"Vendor: {req.vendor_name or '-'} | Duty Slip No.: {req.duty_slip_no or '-'}\n"
+        f"Vehicle Reporting Time: {req.vehicle_reporting_time:%I:%M %p}\n" if req.vehicle_reporting_time else ""
+        f"\nTicket / Duty Slip: {ticket_url}\n"
+    )
+    subject = f"[One Nest] Vehicle Confirmed: {req.req_no} ({req.vehicle_no})"
+
+    # 1. Employee (Requestor)
+    if req.applicant and req.applicant.email:
+        send_mail([req.applicant], subject, plain, html_body=html_body)
+
+    # 2. Admin Team, Security Team & Vehicle Vendor
+    team_targets = []
+    team_targets.extend(_desk_recipients(req.site_id))
+    team_targets.extend(_security_recipients(req.site_id))
+    if req.vendor_email:
+        team_targets.append(req.vendor_email.strip().lower())
+
+    seen_emails = {req.applicant.email.lower()} if (req.applicant and req.applicant.email) else set()
+    unique_targets = []
+    for item in team_targets:
+        em = (item.email if hasattr(item, "email") else str(item or "")).strip().lower()
+        if em and em not in seen_emails:
+            seen_emails.add(em)
+            unique_targets.append(item)
+    if unique_targets:
+        send_mail(unique_targets, subject, plain, html_body=html_body)
+
+
+# ---------------------------------------------------------------- vehicle board helper
+def _combined_vehicle_grid(start_date, days_count, site_id):
+    dates = [start_date + timedelta(days=i) for i in range(days_count)]
+    window_start = datetime.combine(start_date, datetime.min.time())
+    window_end = window_start + timedelta(days=days_count)
+    vehicles = _active_vehicles(site_id)
+
+    gh_trips = Trip.query.join(GuestRequest).filter(
+        Trip.source == "company",
+        Trip.vehicle_id.isnot(None),
+        GuestRequest.status.in_(("approved", "arranged_pending", "arranged", "completed")),
+        Trip.end > window_start,
+        Trip.start < window_end,
+    ).all()
+
+    vr_bookings = VehicleRequest.query.filter(
+        VehicleRequest.vehicle_source == "company",
+        VehicleRequest.vehicle_id.isnot(None),
+        VehicleRequest.status.in_(VR_BOOKED_STATUSES),
+    ).all()
+
+    today = date.today()
+    grid = []
+    for v in vehicles:
+        day_cells = []
+        for d in dates:
+            d_start = datetime.combine(d, datetime.min.time())
+            d_end = d_start + timedelta(days=1)
+            v_trips = [t for t in gh_trips if t.vehicle_id == v.id and t.start < d_end and t.end > d_start]
+            v_vrs = [vr for vr in vr_bookings if vr.vehicle_id == v.id and vr.booking_span()[0] < d_end and vr.booking_span()[1] > d_start]
+            day_cells.append({
+                "date": d,
+                "is_today": d == today,
+                "status": "booked" if (v_trips or v_vrs) else "vacant",
+                "gh_trips": v_trips,
+                "vr_bookings": v_vrs,
+            })
+        grid.append({"vehicle": v, "days": day_cells})
+    return dates, grid
+
+
+# ---------------------------------------------------------------- views
+@bp.get("/")
+@P("use")
+def index():
+    return redirect(url_for("vehicle_req.dashboard"))
+
+
+@bp.get("/dashboard")
+@P("use")
+def dashboard():
+    sid = g.get("site_id")
+    q = VehicleRequest.query
+    if sid:
+        q = q.filter(VehicleRequest.site_id == sid)
+    my_q = q.filter_by(applicant_id=g.user.employee_id)
+    stats = {
+        "my_total": my_q.count(),
+        "my_active": my_q.filter(VehicleRequest.status.in_(VR_ACTIVE_STATUSES)).count(),
+        "pending_my_approval": len(approvals.pending_for(g.user, CODE, site_id=sid)),
+        "to_arrange": q.filter_by(status="approved").count(),
+    }
+    today = date.today()
+    dates, vehicle_grid = _combined_vehicle_grid(today, 7, sid)
+    recent_mine = my_q.order_by(VehicleRequest.id.desc()).limit(6).all()
+    return render_template(
+        "vehicle_req/dashboard.html",
+        stats=stats, dates=dates, vehicle_grid=vehicle_grid, recent_mine=recent_mine,
+    )
+
+
+@bp.route("/new", methods=["GET", "POST"])
+@bp.route("/requests/<int:req_id>/edit", methods=["GET", "POST"])
+@P("use")
+def new_request(req_id=None):
+    return _form(req_id)
+
+
+def edit_request(req_id):
+    return _form(req_id)
+
+
+bp.add_url_rule("/requests/<int:req_id>/edit", "edit_request", edit_request, methods=["GET", "POST"])
+
+
+def _form(req_id):
+    sid = g.get("site_id")
+    editing = _get(req_id) if req_id else None
+    if editing and editing.applicant_id != g.user.employee_id and not can(g.user, CODE, "admin"):
+        abort(403)
+    if editing and editing.status not in ("pending", "returned"):
+        flash("Requests already approved or arranged can no longer be edited.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=editing.id))
+
+    copy_of = None
+    if not editing and request.args.get("copy", type=int):
+        src = db.session.get(VehicleRequest, request.args.get("copy", type=int))
+        if src and (src.applicant_id == g.user.employee_id or can(g.user, CODE, "desk")):
+            copy_of = src
+
+    locations = _active_locations(sid)
+    purposes = _active_purposes(sid)
+    allow_backdated = bool(get_setting(CODE, "allow_backdated", site_id=sid))
+    min_notice_hours = int(get_setting(CODE, "min_notice_hours", site_id=sid) or 24)
+    route_chain = approvals.plan(CODE, g.user, {"needs_vehicle": True, "is_official": True, "is_personal": False}, site_id=sid)
+    active_gh_reqs = GuestRequest.query.filter(
+        GuestRequest.applicant_id == g.user.employee_id,
+        GuestRequest.need_vehicle.is_(True),
+        GuestRequest.status.in_(VR_ACTIVE_STATUSES),
+    ).order_by(GuestRequest.id.desc()).all()
+
+    form_data = editing or copy_of
+
+    if request.method == "POST":
+        f = request.form
+        req_type = f.get("request_type", "Official").strip()
+        if req_type not in REQUEST_TYPES:
+            req_type = "Official"
+        required_on = _parse_date(f.get("required_on")) or date.today()
+        contact_no = (f.get("contact_no") or "").strip()
+        purpose = (f.get("purpose") or "").strip()
+        travel_date = _parse_date(f.get("travel_date"))
+        reporting_time = _parse_time(f.get("reporting_time"))
+        pickup_location = (f.get("pickup_location") or "").strip()
+        destination = (f.get("destination") or "").strip()
+        return_required = f.get("return_required") == "1"
+        return_at = _parse_dt(f.get("return_at")) if return_required else None
+        passenger_count = f.get("passenger_count", type=int) or 1
+        passenger_names = (f.get("passenger_names") or "").strip()
+        is_emergency = f.get("is_emergency") == "1"
+        emergency_reason = (f.get("emergency_reason") or "").strip()
+        cost_center = (f.get("cost_center") or "").strip()
+        personal_trip_kind = (f.get("personal_trip_kind") or "").strip()
+        declaration_accepted = f.get("declaration_accepted") == "1"
+        declaration_signed_name = (f.get("declaration_signed_name") or "").strip() or g.user.name
+        declaration_signed_date = _parse_date(f.get("declaration_signed_date")) or date.today()
+
+        errors = []
+        if not purpose:
+            errors.append("Purpose of Travel is required.")
+        if not travel_date or not reporting_time:
+            errors.append("Date of Travel and Reporting Time are required.")
+        if not pickup_location or not destination:
+            errors.append("Pickup Location and Destination are required.")
+        if passenger_count < 1:
+            errors.append("Number of Passengers must be at least 1.")
+        if return_required:
+            if not return_at:
+                errors.append("Return Date & Time is required when Return Required is Yes.")
+            elif travel_date and reporting_time and return_at <= datetime.combine(travel_date, reporting_time):
+                errors.append("Return Date & Time must be after departure time.")
+
+        if travel_date and reporting_time:
+            travel_dt = datetime.combine(travel_date, reporting_time)
+            now = datetime.now()
+            if not allow_backdated and travel_dt < now - timedelta(minutes=5):
+                errors.append("Date & Time of Travel cannot be in the past.")
+            elif min_notice_hours > 0 and (travel_dt - now).total_seconds() < min_notice_hours * 3600:
+                if not is_emergency:
+                    errors.append(
+                        f"Vehicle requests should be submitted at least {min_notice_hours} hours in advance. "
+                        "Tick 'Emergency Request' and provide a reason for urgent travel."
+                    )
+                elif not emergency_reason:
+                    errors.append("Please enter an Emergency Reason for requests within 24 hours.")
+
+        if req_type == "Personal":
+            if personal_trip_kind not in PERSONAL_TARIFFS:
+                personal_trip_kind = "Round Trip" if return_required else "Single Trip"
+            if not declaration_accepted:
+                errors.append("Please accept the Personal Use Tariff Declaration (Rs. 700 / Rs. 1400).")
+        else:
+            personal_trip_kind = None
+
+        # Cross-module rule: Employee with a Guest Requisition booking a vehicle cannot book in Vehicle Requisition
+        if travel_date and reporting_time and not errors:
+            start_dt = datetime.combine(travel_date, reporting_time)
+            end_dt = return_at if (return_required and return_at and return_at > start_dt) else (start_dt + timedelta(hours=DEFAULT_TRIP_HOURS))
+            gh_clash = person_guest_house_vehicle_conflict(g.user.employee_id, start_dt, end_dt)
+            if gh_clash:
+                errors.append(
+                    f"You already have a vehicle requested/booked in Guest Requisition {gh_clash.req_no} covering these dates, "
+                    "so you cannot submit a Vehicle Requisition for the same period."
+                )
+
+        if errors:
+            for msg in errors:
+                flash(msg, "error")
+            return render_template(
+                "vehicle_req/request_form.html",
+                req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+                chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
+                min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
+            )
+
+        rec = editing or VehicleRequest(applicant_id=g.user.employee_id, site_id=sid)
+        if not rec.req_no:
+            rec.req_no = _next_req_no(sid)
+        rec.request_type = req_type
+        rec.required_on = required_on
+        rec.department = g.user.department
+        rec.requestor_name = g.user.name
+        rec.employee_code = g.user.employee_id
+        rec.designation = g.user.designation
+        rec.contact_no = contact_no or g.user.phone
+        rec.purpose = purpose
+        rec.travel_date = travel_date
+        rec.reporting_time = reporting_time
+        rec.pickup_location = pickup_location
+        rec.destination = destination
+        rec.return_required = return_required
+        rec.return_at = return_at
+        rec.passenger_count = passenger_count
+        rec.passenger_names = passenger_names
+        rec.is_emergency = is_emergency
+        rec.emergency_reason = emergency_reason if is_emergency else None
+        if req_type == "Personal":
+            rec.cost_account = "Employee Account"
+            rec.cost_center = None
+            rec.personal_trip_kind = personal_trip_kind
+            rec.personal_charge = PERSONAL_TARIFFS[personal_trip_kind]
+            rec.declaration_accepted = declaration_accepted
+            rec.declaration_signed_name = declaration_signed_name
+            rec.declaration_signed_date = declaration_signed_date
+        else:
+            rec.cost_account = "Company Account"
+            rec.cost_center = cost_center or None
+            rec.personal_trip_kind = None
+            rec.personal_charge = None
+            rec.declaration_accepted = False
+            rec.declaration_signed_name = None
+            rec.declaration_signed_date = None
+
+        rec.status = "pending"
+        rec.submitted_at = datetime.now()
+        db.session.add(rec)
+        db.session.flush()
+
+        try:
+            outcome = approvals.start(CODE, rec.id, g.user, rec.approval_context(), site_id=rec.site_id)
+        except approvals.ApprovalError as exc:
+            db.session.rollback()
+            flash(str(exc), "error")
+            return render_template(
+                "vehicle_req/request_form.html",
+                req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+                chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
+                min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
+            )
+
+        log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
+                     f"{rec.request_type} · {rec.pickup_location} -> {rec.destination}")
+        if outcome == "approved":
+            rec.status, rec.decided_at = "approved", datetime.now()
+            _notify_desk_allocation_needed(rec, title=f"{rec.req_no} approved - waiting for allocation in Admin Desk")
+        elif get_setting(CODE, "notify_desk_on_submit", site_id=rec.site_id):
+            desk_targets = _desk_recipients(rec.site_id)
+            if desk_targets:
+                notify(
+                    desk_targets, CODE, rec.id,
+                    title=f"Early heads-up: {rec.req_no} submitted",
+                    url=url_for("vehicle_req.request_view", req_id=rec.id),
+                    body=f"{rec.applicant.name} ({rec.request_type}) requested a vehicle for {rec.travel_date:%d %b %Y} ({rec.pickup_location} -> {rec.destination}).",
+                    include_link_in_email=False,
+                )
+        db.session.commit()
+        flash(f"Vehicle Requisition {rec.req_no} submitted.", "success")
+        return redirect(url_for("vehicle_req.request_view", req_id=rec.id))
+
+    return render_template(
+        "vehicle_req/request_form.html",
+        req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+        chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
+        min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
+    )
+
+
+@bp.get("/my-requests")
+@P("use")
+def my_requests():
+    sid = g.get("site_id")
+    q = VehicleRequest.query.filter_by(applicant_id=g.user.employee_id)
+    if sid:
+        q = q.filter(VehicleRequest.site_id == sid)
+    reqs = q.order_by(VehicleRequest.id.desc()).all()
+    return render_template("vehicle_req/my_requests.html", reqs=reqs)
+
+
+@bp.get("/approvals")
+def approvals_page():
+    sid = g.get("site_id")
+    tasks = approvals.pending_for(g.user, CODE, site_id=sid)
+    pending = [(db.session.get(VehicleRequest, t.ref_id), t) for t in tasks]
+    pending = [(r, t) for r, t in pending if r is not None]
+    done = (
+        ApprovalTask.query
+        .filter(ApprovalTask.app_code == CODE, ApprovalTask.acted_by_id == g.user.employee_id)
+        .order_by(ApprovalTask.acted_at.desc())
+        .limit(100)
+        .all()
+    )
+    past = []
+    for t in done:
+        req = db.session.get(VehicleRequest, t.ref_id)
+        if req is None or (sid and req.site_id != sid):
+            continue
+        past.append((req, t))
+        if len(past) >= 30:
+            break
+    ah_pending = []
+    if _is_user_admin_head(g.user, sid):
+        q = VehicleRequest.query.filter_by(status="arranged_pending")
+        if sid:
+            q = q.filter(VehicleRequest.site_id == sid)
+        ah_pending = q.order_by(VehicleRequest.arranged_at.desc()).all()
+    return render_template("vehicle_req/approvals.html", pending=pending, past=past, ah_pending=ah_pending)
+
+
+@bp.get("/requests/<int:req_id>")
+def request_view(req_id):
+    req = _get(req_id)
+    if not _can_view(req):
+        abort(403)
+    task = approvals.current_task(CODE, req.id)
+    if not (task and approvals.can_act(task, g.user)):
+        mark_read(g.user, CODE, req.id)
+        db.session.commit()
+    activity = Activity.query.filter_by(app_code=CODE, ref_id=req.id).order_by(Activity.created_at).all()
+    is_admin_head = _is_user_admin_head(g.user, req.site_id)
+    return render_template(
+        "vehicle_req/request_view.html",
+        req=req, task=task, timeline=approvals.timeline(CODE, req.id),
+        can_decide=bool(task and approvals.can_act(task, g.user)),
+        is_desk=can(g.user, CODE, "desk"), is_admin_head=is_admin_head,
+        can_cancel=(req.applicant_id == g.user.employee_id or can(g.user, CODE, "admin"))
+        and req.status not in ("cancelled", "rejected", "completed"),
+        activity=activity,
+    )
+
+
+@bp.post("/requests/<int:req_id>/decide")
+def decide(req_id):
+    req = _get(req_id)
+    task = approvals.current_task(CODE, req.id) or abort(400)
+    action = request.form.get("action")
+    remarks = request.form.get("remarks", "").strip()
+    try:
+        approvals.act(task, g.user, action, remarks=remarks)
+        db.session.commit()
+        flash("Decision recorded.", "success")
+    except approvals.ApprovalError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.post("/requests/<int:req_id>/cancel")
+def cancel(req_id):
+    req = _get(req_id)
+    if not (req.applicant_id == g.user.employee_id or can(g.user, CODE, "admin") or g.user.is_superadmin):
+        abort(403)
+    if req.status in ("cancelled", "rejected", "completed"):
+        flash("This request cannot be cancelled now.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    reason = request.form.get("reason", "").strip()
+    req.status = "cancelled"
+    req.cancelled_at = datetime.now()
+    req.cancel_reason = reason or "Cancelled by requestor"
+    approvals.cancel(CODE, req.id)
+    log_activity(CODE, req.id, g.user, "Cancelled", req.cancel_reason)
+    db.session.commit()
+    flash(f"{req.req_no} cancelled.", "success")
+    return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.get("/requests/<int:req_id>/ticket")
+def download_ticket(req_id):
+    req = _get(req_id)
+    if not _can_view(req):
+        abort(403)
+    is_download = request.args.get("download") == "1"
+    timeline = approvals.timeline(CODE, req.id)
+    html = render_template("vehicle_req/ticket.html", req=req, timeline=timeline, is_download=is_download)
+    if is_download:
+        resp = make_response(html)
+        resp.headers["Content-Type"] = "text/html; charset=utf-8"
+        resp.headers["Content-Disposition"] = f'attachment; filename="{req.req_no}_Ticket.html"'
+        return resp
+    return html
+
+
+# ---------------------------------------------------------------- admin desk & arrangement
+@bp.get("/desk")
+@P("desk", "adminhead", "admin")
+def desk():
+    sid = g.get("site_id")
+    tab = request.args.get("tab", "to_arrange")
+    q = VehicleRequest.query
+    if sid:
+        q = q.filter(VehicleRequest.site_id == sid)
+    to_arrange = q.filter_by(status="approved").order_by(VehicleRequest.travel_date, VehicleRequest.reporting_time).all()
+    pending_ah = q.filter_by(status="arranged_pending").order_by(VehicleRequest.arranged_at.desc()).all()
+    arranged = q.filter_by(status="arranged").order_by(VehicleRequest.travel_date, VehicleRequest.reporting_time).all()
+    in_approval = q.filter(VehicleRequest.status.in_(("pending", "returned"))).order_by(VehicleRequest.id.desc()).all()
+    completed = q.filter_by(status="completed").order_by(VehicleRequest.completed_at.desc()).limit(50).all()
+
+    start_date = _parse_date(request.args.get("start")) or date.today()
+    days_count = request.args.get("days", 7, type=int) or 7
+    days_count = min(max(days_count, 3), 14)
+    dates, vehicle_grid = _combined_vehicle_grid(start_date, days_count, sid)
+
+    return render_template(
+        "vehicle_req/desk.html",
+        tab=tab, to_arrange=to_arrange, pending_ah=pending_ah, arranged=arranged,
+        in_approval=in_approval, completed=completed,
+        dates=dates, start_date=start_date, days_count=days_count, vehicle_grid=vehicle_grid,
+    )
+
+
+@bp.route("/requests/<int:req_id>/arrange", methods=["GET", "POST"])
+@P("desk")
+def arrange(req_id):
+    req = _get(req_id)
+    if req.status not in ("approved", "arranged_pending", "arranged"):
+        flash("Vehicle can only be allocated after approval.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+    vehicles = _active_vehicles(req.site_id)
+    span_start, span_end = req.booking_span()
+
+    # Pre-check vehicle occupancy across BOTH Guest Requisition and Vehicle Requisition for quick visual status
+    occupied_map = {}
+    for v in vehicles:
+        gh_hits = vehicle_conflicts(v.id, span_start, span_end)
+        vr_hits = vr_vehicle_conflicts(v.id, span_start, span_end, exclude_vr_id=req.id)
+        if gh_hits:
+            c = gh_hits[0]
+            occupied_map[v.id] = f"Occupied by Guest Req {c.request.req_no} ({c.start:%d %b %H:%M}-{c.end:%H:%M})"
+        elif vr_hits:
+            vr = vr_hits[0]
+            s, e = vr.booking_span()
+            occupied_map[v.id] = f"Occupied by Vehicle Req {vr.req_no} ({s:%d %b %H:%M}-{e:%H:%M})"
+
+    if request.method == "POST":
+        f = request.form
+        v_source = f.get("vehicle_source", "company")
+        if v_source not in ("company", "hired"):
+            v_source = "company"
+        vehicle_id = f.get("vehicle_id", type=int) if v_source == "company" else None
+        vehicle_no = (f.get("vehicle_no") or "").strip().upper()
+        driver_name = (f.get("driver_name") or "").strip()
+        driver_phone = (f.get("driver_phone") or "").strip()
+        vendor_name = (f.get("vendor_name") or "").strip()
+        vendor_email = (f.get("vendor_email") or "").strip().lower()
+        duty_slip_no = (f.get("duty_slip_no") or "").strip()
+        v_rep_time = _parse_time(f.get("vehicle_reporting_time")) or req.reporting_time
+        alloc_start = _parse_dt(f.get("allocation_start")) or datetime.combine(req.travel_date, v_rep_time)
+        alloc_end = _parse_dt(f.get("allocation_end")) or (
+            req.return_at if (req.return_required and req.return_at and req.return_at > alloc_start)
+            else (alloc_start + timedelta(hours=DEFAULT_TRIP_HOURS))
+        )
+        desk_remarks = (f.get("desk_remarks") or "").strip()
+
+        if req.request_type == "Official":
+            req.cost_account = "Company Account"
+            req.cost_center = (f.get("cost_center") or req.cost_center or "").strip() or None
+        else:
+            req.cost_account = "Employee Account"
+
+        errors = []
+        if alloc_end <= alloc_start:
+            errors.append("Allocation end date/time must be after start time.")
+        if driver_phone:
+            clean_p = re.sub(r"[\s\-\(\)]", "", driver_phone)
+            if clean_p.startswith("+91"):
+                clean_p = clean_p[3:]
+            elif clean_p.startswith("0") and len(clean_p) == 11:
+                clean_p = clean_p[1:]
+            if not (clean_p.isdigit() and 10 <= len(clean_p) <= 13):
+                errors.append("Enter a valid 10-digit driver contact number.")
+
+        chosen_vehicle = None
+        if v_source == "company":
+            chosen_vehicle = db.session.get(Vehicle, vehicle_id) if vehicle_id else None
+            if chosen_vehicle is None or not chosen_vehicle.is_active:
+                errors.append("Choose an active company vehicle from the Vehicle Master, or switch to Hired.")
+            else:
+                vehicle_no = chosen_vehicle.reg_no
+                driver_name = driver_name or (chosen_vehicle.driver_name or "")
+                driver_phone = driver_phone or (chosen_vehicle.driver_phone or "")
+                gh_hits = vehicle_conflicts(chosen_vehicle.id, alloc_start, alloc_end)
+                vr_hits = vr_vehicle_conflicts(chosen_vehicle.id, alloc_start, alloc_end, exclude_vr_id=req.id)
+                if gh_hits:
+                    c = gh_hits[0]
+                    errors.append(
+                        f"{chosen_vehicle.reg_no} is occupied by Guest Requisition {c.request.req_no} "
+                        f"({c.start:%d %b %H:%M}-{c.end:%H:%M}). Pick another vehicle or hire one."
+                    )
+                elif vr_hits:
+                    vr = vr_hits[0]
+                    s, e = vr.booking_span()
+                    errors.append(
+                        f"{chosen_vehicle.reg_no} is already occupied by Vehicle Requisition {vr.req_no} "
+                        f"({s:%d %b %H:%M}-{e:%H:%M})."
+                    )
+        else:
+            if not vehicle_no and not vendor_name:
+                errors.append("Enter the hired vehicle number or vendor name.")
+
+        if errors:
+            for msg in errors:
+                flash(msg, "error")
+            return render_template("vehicle_req/arrange.html", req=req, vehicles=vehicles, occupied_map=occupied_map)
+
+        req.vehicle_source = v_source
+        req.vehicle_id = chosen_vehicle.id if chosen_vehicle else None
+        req.vehicle_no = vehicle_no
+        req.driver_name = driver_name or None
+        req.driver_phone = driver_phone or None
+        req.vendor_name = vendor_name or ("Company Fleet" if v_source == "company" else None)
+        req.vendor_email = vendor_email or None
+        req.duty_slip_no = duty_slip_no or None
+        req.vehicle_reporting_time = v_rep_time
+        req.allocation_start = alloc_start
+        req.allocation_end = alloc_end
+        req.desk_remarks = desk_remarks or None
+        req.arranged_by_id = g.user.employee_id
+        req.arranged_at = datetime.now()
+        req.arrangement_version += 1
+        req.status = "arranged_pending"
+
+        log_activity(CODE, req.id, g.user, f"Vehicle allocated (v{req.arrangement_version}): {req.vehicle_no}",
+                     req.desk_remarks or "")
+        heads = _admin_head_recipients(req.site_id)
+        _send_admin_head_email(req)
+        db.session.commit()
+        ah_emailed = [h.name for h in heads if getattr(h, "email", None)]
+        if ah_emailed:
+            flash(f"Vehicle allocation saved and emailed to Admin Head ({', '.join(ah_emailed)}) for final approval.", "success")
+        elif heads:
+            flash(f"Vehicle allocation saved for Admin Head approval ({', '.join(h.name for h in heads)}), but no email address is set on the Admin Head profile.", "warning")
+        else:
+            flash("Vehicle allocation saved, but no Admin Head is configured on this site's Org Chart or permissions.", "warning")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+    return render_template("vehicle_req/arrange.html", req=req, vehicles=vehicles, occupied_map=occupied_map)
+
+
+@bp.post("/requests/<int:req_id>/arrangement-decide")
+def arrangement_decide(req_id):
+    req = _get(req_id)
+    if not _is_user_admin_head(g.user, req.site_id):
+        abort(403)
+    if req.status != "arranged_pending":
+        flash("This vehicle allocation is not awaiting Admin Head approval.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    action = request.form.get("action")
+    remarks = (request.form.get("remarks") or "").strip()
+    if action == "approve":
+        req.status = "arranged"
+        req.arrangement_approved_by_id = g.user.employee_id
+        req.arrangement_approved_at = datetime.now()
+        log_activity(CODE, req.id, g.user, "Vehicle allocation confirmed by Admin Head", remarks)
+        _send_confirmation_emails(req)
+        notify(
+            [req.applicant], CODE, req.id,
+            title=f"{req.req_no} vehicle confirmed",
+            url=url_for("vehicle_req.request_view", req_id=req.id),
+            body=f"Vehicle {req.vehicle_no} confirmed. Ticket/Duty Slip is ready for download.",
+            email=False,
+        )
+        db.session.commit()
+        flash(f"{req.req_no} confirmed and emailed to Employee, Admin, Security & Vendor.", "success")
+    elif action == "return":
+        req.status = "approved"
+        log_activity(CODE, req.id, g.user, "Vehicle allocation returned to Admin Desk", remarks)
+        notify(
+            _desk_recipients(req.site_id), CODE, req.id,
+            title=f"{req.req_no} returned by Admin Head - waiting for allocation in Admin Desk",
+            url=url_for("vehicle_req.arrange", req_id=req.id),
+            body=remarks or f"{req.req_no} ({req.pickup_location} -> {req.destination}) is waiting for allocation in Admin Desk.",
+            kind="action",
+            include_link_in_email=False,
+        )
+        db.session.commit()
+        flash("Allocation returned to Admin Desk.", "success")
+    return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.route("/arrangement-email/<token>", methods=["GET", "POST"])
+def arrangement_email_action(token):
+    try:
+        req, actor, action = _verify_arr_token(token)
+    except ValueError as exc:
+        return render_template("approvals/email_action.html", error=str(exc)), 400
+
+    session["emp_id"] = actor.employee_id
+    if req.site_id:
+        session["active_site_id"] = req.site_id
+    g.user = actor
+    view_url = f"{request.host_url.rstrip('/')}{url_for('vehicle_req.request_view', req_id=req.id)}"
+
+    if req.status != "arranged_pending":
+        return render_template("approvals/email_action.html", already_decided=True, req_no=req.req_no, view_url=view_url)
+
+    if request.method == "POST":
+        remarks = (request.form.get("remarks") or "").strip()
+        if action == "approve":
+            req.status = "arranged"
+            req.arrangement_approved_by_id = actor.employee_id
+            req.arrangement_approved_at = datetime.now()
+            log_activity(CODE, req.id, actor, "Vehicle allocation confirmed by Admin Head (email)", remarks)
+            _send_confirmation_emails(req)
+            db.session.commit()
+            return render_template("approvals/email_action.html", success=True, outcome="approved",
+                                   req_no=req.req_no, next_step="Confirmation sent to Employee, Admin, Security & Vendor.",
+                                   view_url=view_url)
+        else:
+            req.status = "approved"
+            log_activity(CODE, req.id, actor, "Vehicle allocation returned by Admin Head (email)", remarks)
+            db.session.commit()
+            return render_template("approvals/email_action.html", success=True, outcome="returned",
+                                   req_no=req.req_no, next_step="Returned to Admin Desk for re-allocation.",
+                                   view_url=view_url)
+
+    task_stub = type("T", (), {"label": "Admin Head Vehicle Allocation Approval"})()
+    summary = req.email_summary_rows + [
+        ("Allocated Vehicle", f"{req.vehicle_no} ({req.vendor_name or '-'})"),
+        ("Driver", f"{req.driver_name or '-'} ({req.driver_phone or '-'})"),
+        ("Duty Slip No.", req.duty_slip_no or "-"),
+    ]
+    return render_template(
+        "approvals/email_action.html",
+        pending=True, task=task_stub, actor=actor,
+        action=("approve" if action == "approve" else "reject"),
+        req_no=req.req_no,
+        applicant_name=req.requestor_name, applicant_dept=req.department or "-",
+        applicant_desig=req.designation or "-",
+        summary_rows=summary, view_url=view_url,
+    )
+
+
+@bp.post("/requests/<int:req_id>/complete")
+@P("desk")
+def complete(req_id):
+    req = _get(req_id)
+    if req.status != "arranged":
+        flash("Only confirmed bookings can be marked completed.", "error")
+    else:
+        req.status = "completed"
+        req.completed_at = datetime.now()
+        log_activity(CODE, req.id, g.user, "Trip marked completed")
+        db.session.commit()
+        flash(f"{req.req_no} marked completed.", "success")
+    return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.get("/masters")
+@P("masters", "desk")
+def masters_index():
+    return redirect(url_for("vehicle_req.masters", kind="vehicles"))
+
+
+@bp.route("/masters/<kind>", methods=["GET", "POST"])
+@P("masters", "desk")
+def masters(kind):
+    from modules.guest_house.views import MASTERS as GH_MASTERS
+    vr_masters = {
+        "vehicles": GH_MASTERS["vehicles"],
+        "locations": GH_MASTERS["locations"],
+        "purposes": (VehiclePurpose, "Purpose types", [
+            ("name", "Purpose type", "text", True),
+            ("description", "Description", "text", False),
+        ]),
+    }
+    model, title, fields = vr_masters.get(kind) or vr_masters.get(kind.replace("_", "-")) or abort(404)
+    sid = g.get("site_id")
+
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        item = db.session.get(model, request.form.get("id", type=int) or 0) or model()
+        if item.id and hasattr(item, "site_id") and sid and item.site_id and item.site_id != sid:
+            abort(404)
+        if action == "toggle":
+            item.is_active = not item.is_active
+        elif action == "delete":
+            if item.id:
+                db.session.delete(item)
+                try:
+                    db.session.commit()
+                    flash("Deleted.", "success")
+                except IntegrityError:
+                    db.session.rollback()
+                    flash("Cannot delete this entry because existing bookings depend on it. Deactivate it instead.", "error")
+            return redirect(url_for("vehicle_req.masters", kind=kind))
+        else:
+            for name, label, ftype, required in fields:
+                raw = request.form.get(name, "").strip()
+                if required and not raw:
+                    flash(f"{label} is required.", "error")
+                    return redirect(url_for("vehicle_req.masters", kind=kind, edit=item.id or None))
+                if ftype == "int":
+                    if raw and not raw.isdigit():
+                        flash(f"{label} must be a number.", "error")
+                        return redirect(url_for("vehicle_req.masters", kind=kind))
+                    raw = int(raw) if raw else None
+                setattr(item, name, raw or None)
+            if hasattr(item, "site_id") and not item.site_id and sid:
+                item.site_id = sid
+            db.session.add(item)
+        try:
+            db.session.commit()
+            flash("Saved.", "success")
+        except IntegrityError:
+            db.session.rollback()
+            flash("That entry already exists.", "error")
+        return redirect(url_for("vehicle_req.masters", kind=kind))
+
+    q_items = model.query
+    if hasattr(model, "site_id") and sid:
+        if model is VehiclePurpose:
+            q_items = q_items.filter(model.site_id == sid)
+        else:
+            q_items = q_items.filter((model.site_id == sid) | (model.site_id.is_(None)))
+    order_col = getattr(model, fields[0][0])
+    items = q_items.order_by(order_col).all()
+    editing = db.session.get(model, request.args.get("edit", type=int)) if request.args.get("edit", type=int) else None
+    if editing and hasattr(editing, "site_id") and sid and editing.site_id and editing.site_id != sid:
+        editing = None
+    return render_template(
+        "vehicle_req/masters.html",
+        kind=kind, title=title, fields=fields, items=items, editing=editing, masters=vr_masters,
+    )
+
+
+@bp.get("/reports")
+@P("reports", "desk", "admin")
+def reports():
+    sid = g.get("site_id")
+    from_d = _parse_date(request.args.get("from")) or (date.today() - timedelta(days=30))
+    to_d = _parse_date(request.args.get("to")) or (date.today() + timedelta(days=30))
+    req_type = (request.args.get("request_type") or "").strip()
+    q = VehicleRequest.query.filter(VehicleRequest.travel_date >= from_d, VehicleRequest.travel_date <= to_d)
+    if sid:
+        q = q.filter(VehicleRequest.site_id == sid)
+    if req_type in REQUEST_TYPES:
+        q = q.filter(VehicleRequest.request_type == req_type)
+    rows = q.order_by(VehicleRequest.travel_date.desc(), VehicleRequest.id.desc()).all()
+
+    if request.args.get("format") == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Req No", "Type", "Requestor", "Emp ID", "Department", "Travel Date", "Reporting Time",
+                    "Pickup", "Destination", "Return", "Passengers", "Status", "Vehicle No", "Driver", "Duty Slip", "Charge/Account"])
+        for r in rows:
+            w.writerow([
+                r.req_no, r.request_type, r.requestor_name, r.employee_code, r.department,
+                f"{r.travel_date:%Y-%m-%d}", f"{r.reporting_time:%H:%M}", r.pickup_location, r.destination,
+                f"{r.return_at:%Y-%m-%d %H:%M}" if r.return_required and r.return_at else ("Yes" if r.return_required else "No"),
+                r.passenger_count, r.status_label, r.vehicle_no or "", r.driver_name or "", r.duty_slip_no or "",
+                f"{r.cost_account} (Rs.{r.personal_charge})" if r.personal_charge else r.cost_account,
+            ])
+        return Response(buf.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="vehicle_requisitions_{from_d}_{to_d}.csv"'})
+
+    return render_template("vehicle_req/reports.html", rows=rows, from_d=from_d, to_d=to_d, req_type=req_type)

@@ -1,0 +1,274 @@
+"""Vehicle Requisition data model and shared cross-module conflict checks."""
+from datetime import datetime, time, timedelta
+
+from sqlalchemy import inspect
+
+from core.db import db
+
+REQUEST_TYPES = ("Official", "Personal")
+PERSONAL_TARIFFS = {
+    "Single Trip": 700,
+    "Round Trip": 1400,
+}
+
+# Requests holding a person or vehicle booking
+VR_ACTIVE_STATUSES = ("pending", "approved", "arranged_pending", "arranged")
+VR_BOOKED_STATUSES = ("arranged_pending", "arranged", "completed")
+
+STATUS_LABELS = {
+    "pending": "Pending approval",
+    "approved": "Approved - awaiting vehicle",
+    "arranged_pending": "Allocated - awaiting Admin Head approval",
+    "arranged": "Confirmed",
+    "completed": "Completed",
+    "rejected": "Rejected",
+    "returned": "Sent back",
+    "cancelled": "Cancelled",
+}
+
+STATUS_BADGES = {
+    "pending": "b-pending",
+    "approved": "b-pending",
+    "arranged_pending": "b-returned",
+    "arranged": "b-arranged",
+    "completed": "b-arranged",
+    "rejected": "b-rejected",
+    "returned": "b-returned",
+    "cancelled": "b-cancelled",
+}
+
+DEFAULT_TRIP_HOURS = 4
+
+
+class VehiclePurpose(db.Model):
+    """Per-site Purpose of Travel master for Vehicle Requisition."""
+    __tablename__ = "vr_purposes"
+    __table_args__ = (db.UniqueConstraint("site_id", "name", name="uq_vr_purposes_site_name"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    name = db.Column(db.String(150), nullable=False)
+    description = db.Column(db.String(255))
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+
+    site = db.relationship("core.models.Site")
+
+    def __str__(self):
+        return self.name
+
+
+class VehicleRequest(db.Model):
+    """Employee Pick-Up & Drop Vehicle Requisition for JSW Jaigarh Port."""
+    __tablename__ = "vr_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    req_no = db.Column(db.String(30), unique=True, index=True)
+    applicant_id = db.Column(db.String(50), db.ForeignKey("employees.employee_id"), nullable=False, index=True)
+
+    # Request header & Section 1 (Requestor details snapshot)
+    request_type = db.Column(db.String(20), nullable=False, default="Official")
+    required_on = db.Column(db.Date, nullable=False)
+    department = db.Column(db.String(150))
+    requestor_name = db.Column(db.String(150))
+    employee_code = db.Column(db.String(50))
+    designation = db.Column(db.String(150))
+    contact_no = db.Column(db.String(50))
+
+    # Section 2 (Travel details)
+    purpose = db.Column(db.Text, nullable=False)
+    travel_date = db.Column(db.Date, nullable=False, index=True)
+    reporting_time = db.Column(db.Time, nullable=False)
+    pickup_location = db.Column(db.String(255), nullable=False)
+    destination = db.Column(db.String(255), nullable=False)
+    return_required = db.Column(db.Boolean, default=False, nullable=False)
+    return_at = db.Column(db.DateTime)
+    passenger_count = db.Column(db.Integer, default=1, nullable=False)
+    passenger_names = db.Column(db.Text)
+    is_emergency = db.Column(db.Boolean, default=False, nullable=False)
+    emergency_reason = db.Column(db.String(255))
+
+    # Cost Responsibility & Personal Declaration
+    cost_account = db.Column(db.String(40), nullable=False, default="Company Account")
+    cost_center = db.Column(db.String(100))
+    personal_trip_kind = db.Column(db.String(30))
+    personal_charge = db.Column(db.Integer)
+    declaration_accepted = db.Column(db.Boolean, default=False, nullable=False)
+    declaration_signed_name = db.Column(db.String(150))
+    declaration_signed_date = db.Column(db.Date)
+
+    # Status & workflow timestamps
+    status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    submitted_at = db.Column(db.DateTime)
+    decided_at = db.Column(db.DateTime)
+    cancelled_at = db.Column(db.DateTime)
+    cancel_reason = db.Column(db.Text)
+
+    # Section 6 (Vehicle allocation - Administration use)
+    vehicle_source = db.Column(db.String(20))  # company / hired
+    vehicle_id = db.Column(db.Integer, db.ForeignKey("gh_vehicles.id", ondelete="SET NULL"), index=True)
+    vehicle_no = db.Column(db.String(50))
+    driver_name = db.Column(db.String(150))
+    driver_phone = db.Column(db.String(50))
+    vendor_name = db.Column(db.String(150))
+    vendor_email = db.Column(db.String(150))
+    duty_slip_no = db.Column(db.String(80))
+    vehicle_reporting_time = db.Column(db.Time)
+    allocation_start = db.Column(db.DateTime)
+    allocation_end = db.Column(db.DateTime)
+    desk_remarks = db.Column(db.Text)
+    arranged_by_id = db.Column(db.String(50), db.ForeignKey("employees.employee_id"))
+    arranged_at = db.Column(db.DateTime)
+    arrangement_version = db.Column(db.Integer, default=0, nullable=False)
+    arrangement_approved_by_id = db.Column(db.String(50), db.ForeignKey("employees.employee_id"))
+    arrangement_approved_at = db.Column(db.DateTime)
+    completed_at = db.Column(db.DateTime)
+
+    created_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, nullable=False)
+
+    applicant = db.relationship("Employee", foreign_keys=[applicant_id])
+    site = db.relationship("core.models.Site")
+    vehicle = db.relationship("modules.guest_house.models.Vehicle", foreign_keys=[vehicle_id])
+    arranged_by = db.relationship("Employee", foreign_keys=[arranged_by_id])
+    arrangement_approved_by = db.relationship("Employee", foreign_keys=[arrangement_approved_by_id])
+
+    # --- approval engine interface
+    approval_endpoint = "vehicle_req.request_view"
+
+    @property
+    def approval_args(self):
+        return {"req_id": self.id}
+
+    @property
+    def approval_title(self):
+        return f"{self.req_no} ({self.request_type}) - {self.pickup_location} -> {self.destination} by {self.applicant.name}"
+
+    @property
+    def status_label(self):
+        return STATUS_LABELS.get(self.status, self.status)
+
+    @property
+    def status_badge(self):
+        return STATUS_BADGES.get(self.status, "")
+
+    @property
+    def vehicle_label(self):
+        if self.vehicle_source == "company" and self.vehicle:
+            return str(self.vehicle)
+        if self.vehicle_no:
+            return f"Hired: {self.vehicle_no} ({self.vendor_name or 'vendor n/a'})"
+        return "-"
+
+    @property
+    def travel_start_dt(self):
+        return datetime.combine(self.travel_date, self.reporting_time or time(9, 0))
+
+    @property
+    def travel_end_dt(self):
+        if self.return_required and self.return_at and self.return_at > self.travel_start_dt:
+            return self.return_at
+        return self.travel_start_dt + timedelta(hours=DEFAULT_TRIP_HOURS)
+
+    def booking_span(self):
+        """Return (start_dt, end_dt) used for occupancy & conflict checks."""
+        start = self.allocation_start or self.travel_start_dt
+        end = self.allocation_end or self.travel_end_dt
+        if end <= start:
+            end = start + timedelta(hours=DEFAULT_TRIP_HOURS)
+        return (start, end)
+
+    @property
+    def email_summary_rows(self):
+        ret_str = (
+            f"Yes ({self.return_at:%d %b %Y %I:%M %p})"
+            if self.return_required and self.return_at
+            else ("Yes" if self.return_required else "No")
+        )
+        rows = [
+            ("Request Type", f"{self.request_type} ({self.cost_account})"),
+            ("Purpose", self.purpose),
+            ("Travel Date & Time", f"{self.travel_date:%d %b %Y} · {self.reporting_time:%I:%M %p}"),
+            ("Pickup Location", self.pickup_location),
+            ("Destination", self.destination),
+            ("Return Required", ret_str),
+            ("Passengers", f"{self.passenger_count}" + (f" ({self.passenger_names})" if self.passenger_names else "")),
+        ]
+        if self.is_emergency:
+            rows.append(("Notice", "Emergency (<24h advance)" + (f" - {self.emergency_reason}" if self.emergency_reason else "")))
+        return rows
+
+    def approval_context(self):
+        return {
+            "needs_vehicle": True,
+            "is_official": self.request_type == "Official",
+            "is_personal": self.request_type == "Personal",
+        }
+
+
+def person_guest_house_vehicle_conflict(employee_id, start_dt, end_dt, exclude_gh_id=None):
+    """Return active GuestRequest where employee_id already requested/booked a vehicle in overlapping dates."""
+    from modules.guest_house.models import GuestRequest
+
+    q = GuestRequest.query.filter(
+        GuestRequest.applicant_id == employee_id,
+        GuestRequest.need_vehicle.is_(True),
+        GuestRequest.status.in_(VR_ACTIVE_STATUSES),
+    )
+    if exclude_gh_id:
+        q = q.filter(GuestRequest.id != exclude_gh_id)
+
+    req_start_d = start_dt.date()
+    req_end_d = end_dt.date()
+    for gr in q.all():
+        arr, dep = gr.first_arrival, gr.last_departure
+        if arr and dep:
+            if arr.date() <= req_end_d and dep.date() >= req_start_d:
+                return gr
+        for t in gr.trips:
+            if t.start < end_dt and start_dt < t.end:
+                return gr
+        if not arr and not gr.trips:
+            return gr
+    return None
+
+
+def person_vehicle_req_conflict(employee_id, start_dt, end_dt, exclude_vr_id=None):
+    """Return active VehicleRequest where employee_id already requested/booked a vehicle in overlapping dates."""
+    q = VehicleRequest.query.filter(
+        VehicleRequest.applicant_id == employee_id,
+        VehicleRequest.status.in_(VR_ACTIVE_STATUSES),
+    )
+    if exclude_vr_id:
+        q = q.filter(VehicleRequest.id != exclude_vr_id)
+
+    for vr in q.all():
+        s, e = vr.booking_span()
+        if s < end_dt and start_dt < e:
+            return vr
+    return None
+
+
+def vr_vehicle_conflicts(vehicle_id, start_dt, end_dt, exclude_vr_id=None):
+    """Booked VehicleRequests using company vehicle_id during [start_dt, end_dt)."""
+    if not vehicle_id:
+        return []
+    q = VehicleRequest.query.filter(
+        VehicleRequest.vehicle_id == vehicle_id,
+        VehicleRequest.vehicle_source == "company",
+        VehicleRequest.status.in_(VR_BOOKED_STATUSES),
+    )
+    if exclude_vr_id:
+        q = q.filter(VehicleRequest.id != exclude_vr_id)
+    return [vr for vr in q.all() if vr.booking_span()[0] < end_dt and start_dt < vr.booking_span()[1]]
+
+
+def ensure_vr_table_ready():
+    """Ensure vr_requests and vr_purposes exist on older databases before alembic runs."""
+    try:
+        insp = inspect(db.engine)
+        for tbl in (VehiclePurpose.__table__, VehicleRequest.__table__):
+            if not insp.has_table(tbl.name):
+                tbl.create(db.engine, checkfirst=True)
+    except Exception:
+        db.session.rollback()

@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Allocate Vehicle · {{ req.req_no }}{% endblock %}
+{% block content %}
+{% set heading, active = ("Allocate Vehicle · " ~ req.req_no), "desk" %}{% include "vehicle_req/_nav.html" %}
+
+<section class="card" style="margin-bottom:14px">
+  <div class="grid g3">
+    <div><b>Requestor:</b> {{ req.requestor_name }} ({{ req.employee_code }})</div>
+    <div><b>Type:</b> {{ req.request_type }} ({{ req.cost_account }})</div>
+    <div><b>Travel:</b> {{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</div>
+    <div><b>Pickup:</b> {{ req.pickup_location }}</div>
+    <div><b>Destination:</b> {{ req.destination }}</div>
+    <div><b>Return:</b> {{ req.return_at.strftime('%d %b %Y %I:%M %p') if req.return_required and req.return_at else 'No' }}</div>
+  </div>
+</section>
+
+<form method="post" class="card stack">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+  <h2>Cost Responsibility (Admin Use)</h2>
+  <div class="grid g2">
+    <div class="field"><label>Account</label><input type="text" value="{{ 'Company Account' if req.request_type == 'Official' else 'Employee Account' }}" readonly></div>
+    {% if req.request_type == 'Official' %}
+    <div class="field"><label for="cost_center">Cost Center (Official Use)</label>
+      <input type="text" id="cost_center" name="cost_center" value="{{ req.cost_center or '' }}" placeholder="Cost center code"></div>
+    {% else %}
+    <div class="field"><label>Applicable Tariff</label><input type="text" value="{{ req.personal_trip_kind or '-' }} · Rs. {{ req.personal_charge or 0 }}/-" readonly></div>
+    {% endif %}
+  </div>
+
+  <hr>
+  <h2>6. Vehicle Allocation</h2>
+  <div class="grid g2">
+    <div class="field"><label>Vehicle Source</label>
+      {% set vsrc = req.vehicle_source or 'company' %}
+      <select name="vehicle_source" id="vehicle_source" onchange="toggleSource()">
+        <option value="company" {{ 'selected' if vsrc == 'company' }}>Company Vehicle (Master)</option>
+        <option value="hired" {{ 'selected' if vsrc == 'hired' }}>Hired / Vendor Vehicle</option>
+      </select>
+    </div>
+
+    <div class="field" id="company_vehicle_wrap" style="display:{{ 'block' if vsrc == 'company' else 'none' }}">
+      <label class="req" for="vehicle_id">Vehicle Number (from Vehicle Master)</label>
+      <select name="vehicle_id" id="vehicle_id" onchange="fillFromMaster()">
+        <option value="">-- Select Vehicle --</option>
+        {% for v in vehicles %}
+          {% set occ = occupied_map.get(v.id) %}
+          <option value="{{ v.id }}" data-driver="{{ v.driver_name or '' }}" data-phone="{{ v.driver_phone or '' }}"
+                  {{ 'selected' if req.vehicle_id == v.id }}>
+            {{ v.reg_no }} ({{ v.model or v.vehicle_type or 'Vehicle' }}){% if occ %} — [{{ occ }}]{% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field" id="hired_vehicle_wrap" style="display:{{ 'block' if vsrc == 'hired' else 'none' }}">
+      <label class="req" for="vehicle_no">Hired Vehicle Number</label>
+      <input type="text" id="vehicle_no" name="vehicle_no" value="{{ req.vehicle_no if vsrc == 'hired' else '' }}" placeholder="e.g. MH08XY1234">
+    </div>
+
+    <div class="field"><label for="driver_name">Driver Name</label>
+      <input type="text" id="driver_name" name="driver_name" value="{{ req.driver_name or '' }}"></div>
+    <div class="field"><label for="driver_phone">Driver Contact No.</label>
+      <input type="tel" id="driver_phone" name="driver_phone" value="{{ req.driver_phone or '' }}" placeholder="10-digit mobile"></div>
+
+    <div class="field"><label for="vendor_name">Vendor Name</label>
+      <input type="text" id="vendor_name" name="vendor_name" value="{{ req.vendor_name or '' }}" placeholder="Company Fleet or Travels name"></div>
+    <div class="field"><label for="vendor_email">Vendor Email <span class="muted small">(notified after Admin Head approval)</span></label>
+      <input type="email" id="vendor_email" name="vendor_email" value="{{ req.vendor_email or '' }}" placeholder="vendor@example.com"></div>
+
+    <div class="field"><label for="duty_slip_no">Duty Slip No.</label>
+      <input type="text" id="duty_slip_no" name="duty_slip_no" value="{{ req.duty_slip_no or '' }}" placeholder="Duty slip number"></div>
+    <div class="field"><label for="vehicle_reporting_time">Vehicle Reporting Time</label>
+      <input type="time" id="vehicle_reporting_time" name="vehicle_reporting_time" value="{{ (req.vehicle_reporting_time or req.reporting_time).strftime('%H:%M') }}"></div>
+
+    <div class="field"><label for="allocation_start">Occupied From (for conflict lock)</label>
+      <input type="datetime-local" id="allocation_start" name="allocation_start" value="{{ req.booking_span()[0].strftime('%Y-%m-%dT%H:%M') }}"></div>
+    <div class="field"><label for="allocation_end">Occupied Until (for conflict lock)</label>
+      <input type="datetime-local" id="allocation_end" name="allocation_end" value="{{ req.booking_span()[1].strftime('%Y-%m-%dT%H:%M') }}"></div>
+
+    <div class="field" style="grid-column:span 2"><label for="desk_remarks">Remarks</label>
+      <input type="text" id="desk_remarks" name="desk_remarks" value="{{ req.desk_remarks or '' }}" placeholder="Optional instructions for driver or requestor"></div>
+  </div>
+
+  <div class="row">
+    <button class="btn btn-primary">Save Allocation &amp; Email Admin Head</button>
+    <a class="btn" href="{{ url_for('vehicle_req.request_view', req_id=req.id) }}">Back</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function toggleSource() {
+  const isCo = document.getElementById("vehicle_source").value === "company";
+  document.getElementById("company_vehicle_wrap").style.display = isCo ? "block" : "none";
+  document.getElementById("hired_vehicle_wrap").style.display = isCo ? "none" : "block";
+}
+function fillFromMaster() {
+  const sel = document.getElementById("vehicle_id");
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || !opt.value) return;
+  const dn = document.getElementById("driver_name");
+  const dp = document.getElementById("driver_phone");
+  if (!dn.value && opt.dataset.driver) dn.value = opt.dataset.driver;
+  if (!dp.value && opt.dataset.phone) dp.value = opt.dataset.phone;
+}
+</script>
+{% endblock %}

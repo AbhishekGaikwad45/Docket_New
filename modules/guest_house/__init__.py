@@ -1,4 +1,4 @@
-from core.registry import AppDef
+from core.registry import AppDef, is_app_enabled_for_site
 
 from .views import CODE, approval_record, badge, bp, on_approval, user_requests
 
@@ -9,6 +9,7 @@ APP = AppDef(
     description="Guest requisition: stay, hotel, vehicle, food and tickets for visitors.",
     blueprint=bp,
     home_endpoint="guest_house.index",
+    is_visible=lambda emp, sid: is_app_enabled_for_site(CODE, sid),
     permissions={
         "desk": "Admin desk - allocate rooms, hotels, vehicles, food & tickets; check guests in/out",
         "adminhead": "Admin Head - approve arrangements before confirmation",

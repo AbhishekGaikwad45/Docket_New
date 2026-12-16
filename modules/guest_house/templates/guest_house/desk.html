@@ -765,6 +765,16 @@ th.dt-sort-desc .dt-sort-ind {
                         </div>
                       </div>
                     {% endfor %}
+                    {% for vr in day.vr_bookings|default([]) %}
+                      <div class="slot-tile booked-trip" style="border-left-color:#0284c7">
+                        <div class="slot-trip-hdr">🚗 Vehicle Req ({{ vr.request_type }})</div>
+                        <div class="slot-trip-time">⏰ {{ vr.booking_span()[0].strftime('%H:%M') }} - {{ vr.booking_span()[1].strftime('%H:%M') }}</div>
+                        <div class="slot-trip-route">📍 {{ vr.pickup_location }} → {{ vr.destination }}</div>
+                        <div class="slot-booked-req" style="margin-top:3px">
+                          <a href="{{ url_for('vehicle_req.request_view', req_id=vr.id) }}">{{ vr.req_no }}</a>
+                        </div>
+                      </div>
+                    {% endfor %}
                   {% else %}
                     <div class="slot-tile maint">
                       <span class="slot-tag tag-maint">🔧 Inactive</span>

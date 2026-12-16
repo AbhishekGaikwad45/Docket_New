@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Masters - {{ title }} · Vehicle Requisition{% endblock %}
+{% macro field_input(name, label, ftype, required, value) -%}
+  {% if ftype is sequence and ftype is not string %}
+    <select name="{{ name }}">{% for c in ftype %}<option {{ 'selected' if value == c }}>{{ c }}</option>{% endfor %}</select>
+  {% else %}
+    <input type="{{ 'number' if ftype == 'int' else 'text' }}" {{ 'min=1' if ftype == 'int' }} name="{{ name }}" value="{{ value if value is not none else '' }}" {{ 'required' if required }}>
+  {% endif %}
+{%- endmacro %}
+{% block content %}
+{% set heading, active = ("Masters - " ~ title), "masters" %}{% include "vehicle_req/_nav.html" %}
+
+<div class="flash flash-info" style="margin-bottom:12px">
+  Shared site masters (<b>Vehicles</b> &amp; <b>Pickup &amp; Drop Locations</b>) used by both <b>Vehicle Requisition</b> and <b>Guest Requisition</b> for {{ g.site.name if g.site else 'this site' }}.
+</div>
+
+<nav class="row" style="margin-bottom:14px">
+  {% for k, m in masters.items() %}
+    <a class="btn {{ 'btn-primary' if k == kind }}" href="{{ url_for('vehicle_req.masters', kind=k) }}">{{ m[1] }}</a>
+  {% endfor %}
+</nav>
+
+<form method="post" class="card" style="margin-bottom:16px">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if editing %}<input type="hidden" name="id" value="{{ editing.id }}">{% endif %}
+  <h3>{{ 'Edit' if editing else 'Add' }} {{ title|lower }}</h3>
+  <div class="grid g4" style="margin-top:10px">
+    {% for name, label, ftype, required in fields %}
+      <div class="field"><label class="{{ 'req' if required }}">{{ label }}</label>{{ field_input(name, label, ftype, required, editing[name] if editing else none) }}</div>
+    {% endfor %}
+  </div>
+  <div class="row">
+    <button class="btn btn-primary">{{ 'Save' if editing else 'Add' }}</button>
+    {% if editing %}<a class="btn" href="{{ url_for('vehicle_req.masters', kind=kind) }}">Cancel</a>{% endif %}
+  </div>
+</form>
+
+<div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+  <div style="font-size:13px;color:#64748b">Total entries: <b>{{ items|length }}</b></div>
+  <input type="text" id="vr_master_filter" placeholder="Quick filter entries…" oninput="filterMasterTable(this.value)" style="height:32px;padding:4px 10px;font-size:12px;border:1px solid #cbd5e1;border-radius:5px;width:240px">
+</div>
+
+<div class="tbl-wrap"><table class="tbl">
+  <thead><tr>{% for name, label, ftype, required in fields %}<th>{{ label }}</th>{% endfor %}<th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for item in items %}
+    <tr class="{{ '' if item.is_active else 'off' }}">
+      {% for name, label, ftype, required in fields %}<td>{{ item[name] if item[name] is not none else '' }}</td>{% endfor %}
+      <td><span class="badge {{ 'b-approved' if item.is_active else '' }}">{{ 'Active' if item.is_active else 'Inactive' }}</span></td>
+      <td class="right nowrap">
+        <a class="btn btn-sm" href="?edit={{ item.id }}">Edit</a>
+        <form method="post" style="display:inline"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="action" value="toggle">
+          <button class="btn btn-sm">{{ 'Deactivate' if item.is_active else 'Activate' }}</button></form>
+        <form method="post" style="display:inline" onsubmit="return confirm('Delete this entry?');">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="action" value="delete">
+          <button class="btn btn-sm btn-bad">Delete</button></form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="{{ fields|length + 2 }}" class="empty">Nothing yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function filterMasterTable(q) {
+  q = (q || '').toLowerCase();
+  document.querySelectorAll("table.tbl tbody tr").forEach(r => {
+    if (!r.querySelector("td") || r.querySelector("td.empty")) return;
+    r.style.display = r.textContent.toLowerCase().includes(q) ? "" : "none";
+  });
+}
+</script>
+{% endblock %}

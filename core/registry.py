@@ -45,6 +45,8 @@ class AppDef:
     user_requests: Optional[Callable] = None
     # (emp, site_id) -> bool ; optional hook to restrict visibility per site/user
     is_visible: Optional[Callable] = None
+    # optional app_code whose approval org chart is reused when this app has no custom chart nodes
+    chart_fallback_app: Optional[str] = None
 
     @property
     def all_permissions(self):
@@ -83,6 +85,23 @@ def get_setting(app_code, key, site_id=None):
     if row is not None:
         return row.data
     return APPS[app_code].all_settings[key]["default"]
+
+
+def is_app_enabled_for_site(app_code, site_id=None):
+    """Return whether app_code is enabled for site_id (configurable per site via AppSetting)."""
+    from flask import g, has_request_context
+    from core.models import AppSetting, Site
+    sid = site_id if site_id is not None else (getattr(g, "site_id", None) if has_request_context() else None)
+    if sid:
+        site_row = db.session.get(AppSetting, (app_code, f"enabled__site_{sid}"))
+        if site_row is not None:
+            return bool(site_row.data)
+        if app_code == "vehicle_req":
+            site = db.session.get(Site, sid)
+            return bool(site and site.code in ("5110", "5130"))
+    elif app_code == "vehicle_req":
+        return False
+    return bool(get_setting(app_code, "enabled", site_id=sid))
 
 
 def set_setting(app_code, key, value, site_id=None):

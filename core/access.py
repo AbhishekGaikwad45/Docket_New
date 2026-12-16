@@ -1,7 +1,7 @@
 from flask import g
 
 from core.models import AppGrant, ApprovalNode, Employee, Site, emp_in_site
-from core.registry import APPS, get_setting
+from core.registry import APPS, get_setting, is_app_enabled_for_site
 
 
 def permissions_of(emp, app_code, site_id=None):
@@ -35,11 +35,13 @@ def visible_apps(emp):
     out = []
     for app in APPS.values():
         perms = permissions_of(emp, app.code)
+        site_live = is_app_enabled_for_site(app.code, sid)
         if app.is_visible is not None:
-            if app.is_visible(emp, sid) and (get_setting(app.code, "enabled") or "admin" in perms):
+            has_access = bool(perms) or (app.code == "other_apps")
+            if has_access and app.is_visible(emp, sid) and (site_live or (app.code not in ("guest_house", "vehicle_req") and "admin" in perms)):
                 out.append(app)
             continue
-        if perms and (get_setting(app.code, "enabled") or "admin" in perms):
+        if perms and (site_live or (app.code not in ("guest_house", "vehicle_req") and "admin" in perms)):
             out.append(app)
     return out
 
