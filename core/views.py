@@ -8,7 +8,7 @@ from core.access import user_switchable_sites, visible_apps
 from core.db import db
 from core.models import Employee, Notification, emp_in_site
 from core.notify import unread
-from core.registry import APPS
+from core.registry import APPS, is_app_enabled_for_site
 
 bp = Blueprint("main", __name__)
 OPEN_STATUSES = {"pending", "returned", "approved", "arranged"}  # requests still moving
@@ -18,7 +18,7 @@ OPEN_STATUSES = {"pending", "returned", "approved", "arranged"}  # requests stil
 def home():
     apps = visible_apps(g.user)
     ext_apps = []
-    if "other_apps" in APPS:
+    if "other_apps" in APPS and is_app_enabled_for_site("other_apps", g.get("site_id")):
         from modules.other_apps.models import apps_for_user
         from modules.other_apps.views import _can_manage
         sid = g.get("site_id")

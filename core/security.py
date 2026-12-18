@@ -90,17 +90,19 @@ def init_app(app):
         from core.access import can, user_switchable_sites, visible_apps
         from core.models import Notification, Site
         from core.notify import unread
-        from core.registry import APPS
+        from core.registry import APPS, is_app_enabled_for_site
         user = g.get("user")
+        sid = g.get("site_id")
         return {"csrf_token": csrf_token, "can": can, "APPS": APPS, "visible_apps": visible_apps, "current_user": user,
                 "current_site": g.get("site"),
-                "current_site_id": g.get("site_id"),
+                "current_site_id": sid,
                 "available_sites": lambda: user_switchable_sites(user) if user else [],
                 "unread_count": lambda: unread(user).count() if user else 0,
                 "recent_notes": lambda: Notification.query.filter_by(employee_id=user.employee_id)
                 .order_by(Notification.id.desc()).limit(8).all() if user else [],
                 "app_admin_anywhere": lambda: bool(user) and (
-                    user.is_superadmin or user.is_site_admin or any(can(user, c, "admin") for c in APPS)
+                    user.is_superadmin or user.is_site_admin
+                    or any(can(user, c, "admin") and (not sid or is_app_enabled_for_site(c, sid)) for c in APPS)
                 )}
 
     @app.errorhandler(403)
@@ -138,7 +140,7 @@ def permission_required(app_code, *perms):
             from core.registry import is_app_enabled_for_site
             if not any(can(g.user, app_code, p) for p in perms):
                 abort(403)
-            if not is_app_enabled_for_site(app_code, g.get("site_id")) and not (app_code not in ("guest_house", "vehicle_req") and can(g.user, app_code, "admin")):
+            if not is_app_enabled_for_site(app_code, g.get("site_id")):
                 flash("This application is not enabled for the selected site.", "error")
                 return redirect(url_for("main.home"))
             return view(*args, **kwargs)

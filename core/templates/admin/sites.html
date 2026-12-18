@@ -100,7 +100,7 @@
         <div class="row" style="gap:14px;flex-wrap:wrap;padding:4px 0">
           {% for a in configurable_apps|default([]) %}
           <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-weight:400;cursor:pointer">
-            <input type="checkbox" name="enabled_apps" value="{{ a.code }}" {{ 'checked' if a.code == 'guest_house' }} style="width:auto;height:auto">
+            <input type="checkbox" name="enabled_apps" value="{{ a.code }}" {{ 'checked' if a.code in ('guest_house', 'other_apps') }} style="width:auto;height:auto">
             <span>{{ a.name }}</span>
           </label>
           {% endfor %}

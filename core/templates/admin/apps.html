@@ -9,6 +9,10 @@
     <div style="width:64px">{{ icon(app.icon) }}</div>
     <div><h3>{{ app.name }}</h3><div class="small muted">{{ app.description }}</div></div>
   </a>
+{% else %}
+  <div class="card" style="grid-column:1 / -1">
+    <p class="muted" style="margin:0">No applications are currently enabled for this site.{% if current_user.is_superadmin %} Manage site modules under <a href="{{ url_for('admin.sites_page') }}">Sites</a>.{% endif %}</p>
+  </div>
 {% endfor %}
 </div>
 <p class="muted small" style="margin-top:16px">Applications are code: add a package under <code>modules/</code> exposing <code>APP = AppDef(...)</code>, run its migration, then configure it here.</p>

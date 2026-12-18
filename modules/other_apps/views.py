@@ -7,6 +7,7 @@ from werkzeug.utils import secure_filename
 from core.access import can
 from core.db import db
 from core.models import AppGrant, Employee, Site, departments as all_departments, emp_in_site
+from core.registry import is_app_enabled_for_site
 from core.security import permission_required
 
 from .models import (
@@ -20,6 +21,17 @@ from .models import (
 CODE = "other_apps"
 bp = Blueprint(CODE, __name__, template_folder="templates")
 ALLOWED_ICON_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".svg"}
+
+
+@bp.before_request
+def _enforce_site_enabled():
+    if request.endpoint == "other_apps.app_icon":
+        return None
+    sid = g.get("site_id")
+    if sid and not is_app_enabled_for_site(CODE, sid):
+        flash("Other Applications is not enabled for this site. Super Admin can enable it under Administration -> Sites.", "error")
+        return redirect(url_for("main.home"))
+    return None
 
 
 def _icon_upload_dir():
