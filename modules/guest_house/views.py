@@ -24,7 +24,8 @@ from core.security import permission_required
 from .models import (BOOKED, EXPENSES_BY, STATUSES, STAY_TYPES, TRIP_TYPES, VISIT_TYPES,
                      Airport, ExpenseBorneBy, Guest, GuestHouse, GuestRequest,
                      FoodLocation, Hotel, Location, RailwayStation, Room, Trip, Vehicle, VisitPurpose,
-                     ensure_visit_purpose_site_ready, room_board, room_conflicts, vehicle_conflicts)
+                     ensure_location_ticket_ready, ensure_visit_purpose_site_ready,
+                     room_board, room_conflicts, vehicle_conflicts)
 
 CODE = "guest_house"
 bp = Blueprint(CODE, __name__, template_folder="templates")
@@ -72,6 +73,7 @@ def get_expenses_by():
 
 def get_locations():
     try:
+        ensure_location_ticket_ready()
         q = Location.query.filter_by(is_active=True)
         if g.get("site_id"):
             q = q.filter((Location.site_id == g.site_id) | (Location.site_id.is_(None)))
@@ -2363,6 +2365,8 @@ def masters(kind):
     model, title, fields = MASTERS.get(kind) or MASTERS.get(kind.replace('_', '-')) or abort(404)
     if model is VisitPurpose:
         ensure_visit_purpose_site_ready()
+    elif model is Location:
+        ensure_location_ticket_ready()
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
         if action == "load_all_india" or "load_all_india" in request.form:
@@ -2392,6 +2396,9 @@ def masters(kind):
         else:
             for name, label, ftype, required in fields:
                 raw = request.form.get(name, "").strip()
+                if ftype == "bool":
+                    setattr(item, name, raw.lower() in ("1", "true", "yes", "on"))
+                    continue
                 if required and not raw:
                     flash(f"{label} is required.", "error")
                     return redirect(url_for("guest_house.masters", kind=kind, edit=item.id or None))

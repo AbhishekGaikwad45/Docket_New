@@ -15,6 +15,8 @@ function filterMasterTable(q) {
 {% macro input(name, label, ftype, required, value) %}
   {% if ftype == 'guest_house' %}
     <select name="{{ name }}" {{ 'required' if required }}><option value="">-</option>{% for h in guest_houses %}<option value="{{ h.id }}" {{ 'selected' if value == h.id }}>{{ h.name }}</option>{% endfor %}</select>
+  {% elif ftype == 'bool' %}
+    <select name="{{ name }}"><option value="0" {{ 'selected' if not value }}>No</option><option value="1" {{ 'selected' if value }}>Yes</option></select>
   {% elif ftype is sequence and ftype is not string %}
     <select name="{{ name }}">{% for c in ftype %}<option {{ 'selected' if value == c }}>{{ c }}</option>{% endfor %}</select>
   {% else %}
@@ -80,7 +82,7 @@ function filterMasterTable(q) {
   <thead><tr>{% for name, label, ftype, required in fields %}<th>{{ label }}</th>{% endfor %}<th>Status</th><th></th></tr></thead>
   <tbody>{% for item in items %}
     <tr class="{{ '' if item.is_active else 'off' }}">
-      {% for name, label, ftype, required in fields %}<td>{{ item.guest_house.name if name == 'guest_house_id' else (item[name] if item[name] is not none else '') }}</td>{% endfor %}
+      {% for name, label, ftype, required in fields %}<td>{% if ftype == 'bool' %}<span class="badge {{ 'b-rejected' if item[name] else '' }}">{{ 'Yes' if item[name] else 'No' }}</span>{% else %}{{ item.guest_house.name if name == 'guest_house_id' else (item[name] if item[name] is not none else '') }}{% endif %}</td>{% endfor %}
       <td><span class="badge {{ 'b-approved' if item.is_active else '' }}">{{ 'Active' if item.is_active else ('Maintenance' if kind == 'rooms' else 'Inactive') }}</span></td>
       <td class="right nowrap"><a class="btn btn-sm" href="?edit={{ item.id }}">Edit</a>
         <form method="post" style="display:inline"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="action" value="toggle">

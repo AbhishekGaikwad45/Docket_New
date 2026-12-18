@@ -148,6 +148,7 @@ class Location(db.Model):
     city = db.Column(db.String(100))
     state = db.Column(db.String(100))
     location_type = db.Column(db.String(50), default="Domestic", nullable=False)  # Domestic / Outstation
+    ticket_required = db.Column(db.Boolean, default=False, nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     site = db.relationship("core.models.Site")
 
@@ -156,6 +157,20 @@ class Location(db.Model):
         if self.city:
             parts.append(self.city)
         return ", ".join(parts)
+
+
+def ensure_location_ticket_ready():
+    """Ensure gh_locations has ticket_required column on older databases."""
+    try:
+        insp = inspect(db.engine)
+        if not insp.has_table(Location.__tablename__):
+            return
+        cols = {c["name"] for c in insp.get_columns(Location.__tablename__)}
+        if "ticket_required" not in cols:
+            db.session.execute(text(f"ALTER TABLE {Location.__tablename__} ADD COLUMN ticket_required BOOLEAN NOT NULL DEFAULT 0"))
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
 
 class FoodLocation(db.Model):
     __tablename__ = "gh_food_locations"
