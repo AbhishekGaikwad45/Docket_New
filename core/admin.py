@@ -4,7 +4,14 @@ from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
 
 from core import approvals, sync
-from core.access import can
+from core.access import (
+    _use_grants_for_site,
+    can,
+    set_employee_use_access,
+    site_enabled_modules,
+    sync_module_employee_access,
+    use_access_state,
+)
 from core.db import db
 from core.models import (
     AppGrant,
@@ -227,7 +234,18 @@ def employee_edit(emp_id=None):
 
         curr_sid = g.get("site_id")
         target_ext_site_id = (curr_sid if curr_sid and emp.belongs_to_site(curr_sid) else None) or emp.site_id or curr_sid
-        if "other_apps" in APPS and target_ext_site_id and f.get("has_other_apps_section") == "1":
+        if f.get("has_site_modules_section") == "1":
+            posted_mod_sid = f.get("module_access_site_id", type=int) or None
+            target_mod_sid = (
+                posted_mod_sid if (posted_mod_sid and emp.belongs_to_site(posted_mod_sid))
+                else target_ext_site_id
+            )
+            if target_mod_sid:
+                picked_modules = set(f.getlist("site_module_codes"))
+                for mod_app in site_enabled_modules(target_mod_sid):
+                    set_employee_use_access(emp, mod_app.code, target_mod_sid, mod_app.code in picked_modules)
+
+        if "other_apps" in APPS and target_ext_site_id and is_app_enabled_for_site("other_apps", target_ext_site_id) and f.get("has_other_apps_section") == "1":
             from modules.other_apps.views import _sync_employee_app_grants
             picked_ids = {int(x) for x in f.getlist("other_app_ids") if str(x).isdigit()}
             _sync_employee_app_grants(emp.employee_id, target_ext_site_id, picked_ids)
@@ -238,7 +256,12 @@ def employee_edit(emp_id=None):
     ext_apps, ext_direct_ids, ext_inherited_ids = [], set(), set()
     curr_sid = g.get("site_id")
     ext_site_id = (curr_sid if emp and curr_sid and emp.belongs_to_site(curr_sid) else None) or (emp.site_id if emp else None) or curr_sid
-    if "other_apps" in APPS and ext_site_id:
+    site_modules_list = site_enabled_modules(ext_site_id) if ext_site_id else []
+    site_module_states = {
+        mod_app.code: use_access_state(emp, mod_app.code, ext_site_id)
+        for mod_app in site_modules_list
+    }
+    if "other_apps" in APPS and ext_site_id and is_app_enabled_for_site("other_apps", ext_site_id):
         from modules.other_apps.models import ExternalApp, ExternalAppGrant, ensure_other_apps_ready
         ensure_other_apps_ready()
         ext_apps = (ExternalApp.query
@@ -258,6 +281,8 @@ def employee_edit(emp_id=None):
     return render_template(
         "admin/employee_edit.html", emp=emp,
         departments=all_departments(site_id=dept_scope_site), sites=allowed_sites,
+        site_modules_list=site_modules_list, site_module_states=site_module_states,
+        mod_site=db.session.get(Site, ext_site_id) if ext_site_id else None,
         ext_apps=ext_apps, ext_direct_ids=ext_direct_ids, ext_inherited_ids=ext_inherited_ids,
         ext_site=db.session.get(Site, ext_site_id) if ext_site_id else None,
     )
@@ -426,8 +451,14 @@ def _app_admin(code):
 
 @bp.get("/apps")
 def apps():
-    mine = [a for a in APPS.values() if can(g.user, a.code, "admin")]
+    curr_site_id = g.get("site_id")
+    mine = [
+        a for a in APPS.values()
+        if can(g.user, a.code, "admin") and (not curr_site_id or is_app_enabled_for_site(a.code, curr_site_id))
+    ]
     if not mine:
+        if g.user.is_superadmin or g.user.is_site_admin:
+            return render_template("admin/apps.html", apps=[])
         abort(403)
     return render_template("admin/apps.html", apps=mine)
 
@@ -435,9 +466,12 @@ def apps():
 @bp.route("/apps/<code>", methods=["GET", "POST"])
 def app_config(code):
     app = _app_admin(code)
+    curr_site_id = g.get("site_id")
+    if curr_site_id and not is_app_enabled_for_site(code, curr_site_id):
+        flash(f"{app.name} is disabled for this site.", "error")
+        return redirect(url_for("admin.apps"))
     default_tab = "apps" if code == "other_apps" else "access"
     tab = request.args.get("tab", default_tab)
-    curr_site_id = g.get("site_id")
 
     if code == "other_apps":
         from modules.other_apps.models import ensure_other_apps_ready
@@ -454,10 +488,16 @@ def app_config(code):
             from modules.other_apps.views import _handle_access_post
             _, target_emp_id = _handle_access_post(curr_site_id)
             return redirect(url_for("admin.app_config", code=code, tab=tab, employee_id=target_emp_id or None))
-        handler = {"access": _save_grant, "approvals": _save_chart, "settings": _save_settings}.get(tab)
+        handler = {
+            "access": _save_grant,
+            "emp_access": _save_emp_access,
+            "approvals": _save_chart,
+            "settings": _save_settings,
+        }.get(tab)
         if handler and handler(app) is not False:
             db.session.commit()
-            flash("Configuration saved.", "success")
+            if tab != "emp_access":
+                flash("Configuration saved.", "success")
         return redirect(url_for("admin.app_config", code=code, tab=tab))
 
     ext_ctx = {}
@@ -516,6 +556,16 @@ def app_config(code):
     covered_summary = approvals.summarize_covered_employees(approvals.covered_employees_map(nodes, people))
     hod_node_ids = {n.id for n in nodes if approvals.is_hod_level(n)}
 
+    emp_use_states, has_everyone_use, site_module_enabled = {}, False, True
+    if code != "other_apps":
+        use_rows = _use_grants_for_site(code, curr_site_id)
+        has_everyone_use = any(gr.permission == "use" and gr.subject_type == "all" for gr in use_rows)
+        site_module_enabled = is_app_enabled_for_site(code, curr_site_id) if curr_site_id else True
+        emp_use_states = {
+            e.employee_id: use_access_state(e, code, curr_site_id, grants=use_rows)
+            for e in people
+        }
+
     return render_template(
         "admin/app_config.html", app=app, tab=tab, grants=grants, names=names, subject_types=SUBJECT_TYPES,
         departments=all_departments(site_id=g.get("site_id")),
@@ -525,6 +575,8 @@ def app_config(code):
         guest_houses=guest_houses, hotels=hotels, inherited_chart_app=inherited_chart_app,
         sites=_admin_allowed_sites(),
         items=ext_items, site=db.session.get(Site, curr_site_id) if curr_site_id else None,
+        emp_use_states=emp_use_states, has_everyone_use=has_everyone_use,
+        site_module_enabled=site_module_enabled,
         **ext_ctx,
     )
 
@@ -532,8 +584,10 @@ def app_config(code):
 @bp.get("/apps/<code>/approvals/<int:node_id>/employees")
 def approval_node_employees(code, node_id):
     app = _app_admin(code)
-    node = _node(app, node_id)
     curr_site_id = g.get("site_id")
+    if curr_site_id and not is_app_enabled_for_site(code, curr_site_id):
+        abort(403)
+    node = _node(app, node_id)
     if curr_site_id and node.site_id and node.site_id != curr_site_id:
         abort(404)
     target_site_id = node.site_id or curr_site_id
@@ -635,6 +689,15 @@ def _save_grant(app):
         flash("Choose who gets this permission.", "error")
         return False
 
+    if perm == "use" and kind == "employee":
+        deny_q = AppGrant.query.filter_by(
+            app_code=app.code, permission="deny_use", subject_type="employee", subject_value=value
+        )
+        if curr_site_id:
+            deny_q = deny_q.filter_by(site_id=curr_site_id)
+        for dgr in deny_q.all():
+            db.session.delete(dgr)
+
     q = AppGrant.query.filter_by(app_code=app.code, permission=perm, subject_type=kind, subject_value=value)
     if curr_site_id:
         q = q.filter_by(site_id=curr_site_id)
@@ -642,6 +705,68 @@ def _save_grant(app):
         q = q.filter(AppGrant.site_id.is_(None))
     if not q.first():
         db.session.add(AppGrant(app_code=app.code, permission=perm, subject_type=kind, subject_value=value, site_id=curr_site_id))
+
+
+def _save_emp_access(app):
+    """Manage per-employee 'use' access and site-wide Everyone/Restricted mode for a module."""
+    curr_site_id = g.get("site_id")
+    action = request.form.get("action")
+    if action == "restrict_to_selected":
+        for gr in AppGrant.query.filter_by(
+            app_code=app.code, permission="use", subject_type="all", subject_value="", site_id=curr_site_id
+        ).all():
+            db.session.delete(gr)
+        global_all = AppGrant.query.filter(
+            AppGrant.app_code == app.code, AppGrant.permission == "use",
+            AppGrant.subject_type == "all", AppGrant.subject_value == "",
+            AppGrant.site_id.is_(None),
+        ).first()
+        if global_all:
+            if curr_site_id:
+                for st in Site.query.filter(Site.is_active.is_(True), Site.id != curr_site_id).all():
+                    if is_app_enabled_for_site(app.code, st.id):
+                        exists = AppGrant.query.filter_by(
+                            app_code=app.code, permission="use", subject_type="all",
+                            subject_value="", site_id=st.id,
+                        ).first()
+                        if not exists:
+                            db.session.add(AppGrant(
+                                app_code=app.code, permission="use", subject_type="all",
+                                subject_value="", site_id=st.id,
+                            ))
+            db.session.delete(global_all)
+        db.session.flush()
+        for dgr in AppGrant.query.filter_by(app_code=app.code, permission="deny_use", site_id=curr_site_id).all():
+            d_emp = db.session.get(Employee, dgr.subject_value)
+            if d_emp is None or not use_access_state(d_emp, app.code, curr_site_id)["group"]:
+                db.session.delete(dgr)
+        flash("Restricted access to selected employees and departments for this site.", "success")
+        return True
+
+    if action == "allow_everyone":
+        exists = AppGrant.query.filter_by(
+            app_code=app.code, permission="use", subject_type="all", subject_value=""
+        ).filter((AppGrant.site_id == curr_site_id) | (AppGrant.site_id.is_(None))).first()
+        if not exists:
+            db.session.add(AppGrant(
+                app_code=app.code, permission="use", subject_type="all", subject_value="", site_id=curr_site_id
+            ))
+        for dgr in AppGrant.query.filter_by(app_code=app.code, permission="deny_use", site_id=curr_site_id).all():
+            db.session.delete(dgr)
+        flash("Opened access to everyone at this site.", "success")
+        return True
+
+    if action == "save_emp_access":
+        people_q = Employee.query.filter_by(status="Active")
+        if curr_site_id:
+            people_q = people_q.filter(emp_in_site(curr_site_id))
+        site_employees = people_q.all()
+        picked_ids = set(request.form.getlist("emp_ids"))
+        sync_module_employee_access(app.code, curr_site_id, site_employees, picked_ids)
+        flash(f"Saved employee-wise access for {app.name}.", "success")
+        return True
+
+    return False
 
 
 def _node(app, node_id):
@@ -740,12 +865,17 @@ def _save_settings(app):
         set_setting(app.code, key, value, site_id=curr_site_id)
 
 
+SITE_MODULE_CODES = ("guest_house", "vehicle_req", "other_apps")
+
+
 def _apply_site_modules(site_id, enabled_codes):
     """Persist per-site enabled state and ensure default 'use -> all' grant when enabled."""
-    for code in ("guest_house", "vehicle_req"):
+    for code in SITE_MODULE_CODES:
+        if code not in APPS:
+            continue
         is_on = code in enabled_codes
         set_setting(code, "enabled", is_on, site_id=site_id)
-        if is_on and not AppGrant.query.filter_by(app_code=code, permission="use", site_id=site_id).first():
+        if is_on and code != "other_apps" and not AppGrant.query.filter_by(app_code=code, permission="use", site_id=site_id).first():
             if not AppGrant.query.filter_by(app_code=code, permission="use", subject_type="all", subject_value="").filter(
                 (AppGrant.site_id == site_id) | (AppGrant.site_id.is_(None))
             ).first():
@@ -759,7 +889,7 @@ def _apply_site_modules(site_id, enabled_codes):
 @superadmin_required
 def sites_page():
     from core.models import Site
-    configurable = [APPS[c] for c in ("guest_house", "vehicle_req") if c in APPS]
+    configurable = [APPS[c] for c in SITE_MODULE_CODES if c in APPS]
     if request.method == "POST":
         action = request.form.get("action")
         if action == "create":
@@ -774,7 +904,7 @@ def sites_page():
                 db.session.add(site)
                 db.session.flush()
                 ensure_site_admin_account(site)
-                enabled_codes = set(request.form.getlist("enabled_apps") or ["guest_house"])
+                enabled_codes = set(request.form.getlist("enabled_apps") or ["guest_house", "other_apps"])
                 _apply_site_modules(site.id, enabled_codes)
                 db.session.commit()
                 flash(

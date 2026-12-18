@@ -51,6 +51,42 @@
     {% endif %}
     <div class="field"><label>Local password (optional)</label><input type="password" name="password" autocomplete="new-password"><div class="help">Lets this account sign in with a password instead of OTP.</div></div>
   </div>
+  {% if site_modules_list %}
+  <hr>
+  {% set is_priv_admin = emp and (emp.is_superadmin or emp.is_site_admin) %}
+  {% if not is_priv_admin %}<input type="hidden" name="has_site_modules_section" value="1">{% endif %}
+  {% if mod_site %}<input type="hidden" name="module_access_site_id" value="{{ mod_site.id }}">{% endif %}
+  <div class="row" style="justify-content:space-between;margin-bottom:8px">
+    <div>
+      <h3 style="margin:0">Site Modules Access <span class="muted small font-normal">{{ '· ' ~ mod_site.name if mod_site }}</span></h3>
+      <div class="small muted">
+        {% if is_priv_admin %}Super and Site admins always have access to all modules enabled on their site.
+        {% else %}Tick the site-enabled modules this employee can access on their Home screen.{% endif %}
+      </div>
+    </div>
+    {% if not is_priv_admin %}
+    <div class="row" style="gap:6px">
+      <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input[name=site_module_codes]').forEach(c=>c.checked=true)">Tick All</button>
+      <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('input[name=site_module_codes]').forEach(c=>c.checked=false)">Clear All</button>
+    </div>
+    {% endif %}
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px 12px;border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:14px">
+    {% for m in site_modules_list %}
+    {% set st = site_module_states.get(m.code, {}) %}
+    <label style="margin:0;font-weight:400;display:flex;align-items:center;gap:6px;font-size:13px">
+      <input type="checkbox" name="site_module_codes" value="{{ m.code }}"
+             {{ 'checked' if (is_priv_admin or st.get('allowed')) }}
+             {{ 'disabled' if is_priv_admin }} style="width:auto;height:auto">
+      <span><b>{{ m.name }}</b></span>
+      {% if not is_priv_admin %}
+        {% if st.get('denied') %}<span class="badge b-rejected" style="font-size:10px">Blocked</span>
+        {% elif st.get('group') %}<span class="badge b-approved" style="font-size:10px">Dept/All</span>{% endif %}
+      {% endif %}
+    </label>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if ext_apps %}
   <hr>
   <input type="hidden" name="has_other_apps_section" value="1">

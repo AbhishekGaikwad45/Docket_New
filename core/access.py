@@ -1,5 +1,6 @@
 from flask import g
 
+from core.db import db
 from core.models import AppGrant, ApprovalNode, Employee, Site, emp_in_site
 from core.registry import APPS, get_setting, is_app_enabled_for_site
 
@@ -18,9 +19,14 @@ def permissions_of(emp, app_code, site_id=None):
             q = AppGrant.query.filter_by(app_code=app_code)
             if sid is not None:
                 q = q.filter((AppGrant.site_id == sid) | (AppGrant.site_id.is_(None)))
-            perms = {gr.permission for gr in q if gr.matches(emp, site_id=sid)}
-            if "admin" in perms:
+            matched = {gr.permission for gr in q if gr.matches(emp, site_id=sid)}
+            if "admin" in matched:
                 perms = set(APPS[app_code].all_permissions)
+            else:
+                if "deny_use" in matched:
+                    matched.discard("use")
+                matched.discard("deny_use")
+                perms = matched
         cache[key] = perms
     return cache[key]
 
@@ -38,10 +44,10 @@ def visible_apps(emp):
         site_live = is_app_enabled_for_site(app.code, sid)
         if app.is_visible is not None:
             has_access = bool(perms) or (app.code == "other_apps")
-            if has_access and app.is_visible(emp, sid) and (site_live or (app.code not in ("guest_house", "vehicle_req") and "admin" in perms)):
+            if has_access and app.is_visible(emp, sid) and site_live:
                 out.append(app)
             continue
-        if perms and (site_live or (app.code not in ("guest_house", "vehicle_req") and "admin" in perms)):
+        if perms and site_live:
             out.append(app)
     return out
 
@@ -72,6 +78,12 @@ def holders(app_code, perm, site_id=None):
         else:
             found = []
         people.update({e.employee_id: e for e in found if e.is_active})
+    if perm == "use":
+        dq = AppGrant.query.filter_by(app_code=app_code, permission="deny_use", subject_type="employee")
+        if sid is not None:
+            dq = dq.filter((AppGrant.site_id == sid) | (AppGrant.site_id.is_(None)))
+        for gr in dq:
+            people.pop(gr.subject_value, None)
     return list(people.values())
 
 
@@ -114,6 +126,7 @@ def user_switchable_sites(emp):
     grant_sites = (
         AppGrant.query
         .filter_by(subject_type="employee", subject_value=emp.employee_id)
+        .filter(AppGrant.permission != "deny_use")
         .filter(AppGrant.site_id.isnot(None))
         .all()
     )
@@ -128,3 +141,115 @@ def user_switchable_sites(emp):
     if not allowed_ids:
         return []
     return Site.query.filter(Site.is_active.is_(True), Site.id.in_(allowed_ids)).order_by(Site.name).all()
+
+
+def site_enabled_modules(site_id):
+    """Built-in modules (excluding other_apps) currently enabled for site_id."""
+    return [app for app in APPS.values() if app.code != "other_apps" and is_app_enabled_for_site(app.code, site_id)]
+
+
+def _use_grants_for_site(app_code, site_id=None):
+    """Fetch 'use' and 'deny_use' AppGrants applicable to (app_code, site_id)."""
+    q = AppGrant.query.filter(
+        AppGrant.app_code == app_code,
+        AppGrant.permission.in_(("use", "deny_use")),
+    )
+    if site_id is not None:
+        q = q.filter((AppGrant.site_id == site_id) | (AppGrant.site_id.is_(None)))
+    return q.all()
+
+
+def _apply_emp_use_delta(emp, app_code, site_id, allow, direct_grant, deny_grant, group_grants, global_direct):
+    """Reconcile direct/deny AppGrants for one employee's 'use' access on site_id."""
+    if emp.is_superadmin or emp.is_site_admin:
+        return
+    inherited = any(gr.matches(emp, site_id=site_id) for gr in group_grants) or global_direct
+    if allow:
+        if deny_grant is not None:
+            db.session.delete(deny_grant)
+        if not inherited and direct_grant is None:
+            db.session.add(AppGrant(
+                app_code=app_code, permission="use", subject_type="employee",
+                subject_value=emp.employee_id, site_id=site_id,
+            ))
+    else:
+        if direct_grant is not None:
+            db.session.delete(direct_grant)
+        if inherited and deny_grant is None:
+            db.session.add(AppGrant(
+                app_code=app_code, permission="deny_use", subject_type="employee",
+                subject_value=emp.employee_id, site_id=site_id,
+            ))
+        elif not inherited and deny_grant is not None:
+            db.session.delete(deny_grant)
+
+
+def use_access_state(emp, app_code, site_id=None, grants=None):
+    """Return {'allowed', 'direct', 'group', 'denied'} for emp's 'use' access on (app_code, site_id)."""
+    rows = grants if grants is not None else _use_grants_for_site(app_code, site_id)
+    if emp is None:
+        group = any(gr.permission == "use" and gr.subject_type == "all" for gr in rows)
+        return {"allowed": group, "direct": False, "group": group, "denied": False}
+    if emp.is_superadmin or (emp.is_site_admin and (site_id is None or emp.belongs_to_site(site_id))):
+        return {"allowed": True, "direct": False, "group": True, "denied": False}
+    direct = any(
+        gr.permission == "use" and gr.subject_type == "employee" and gr.subject_value == emp.employee_id
+        and (site_id is None or gr.site_id == site_id or gr.site_id is None)
+        for gr in rows
+    )
+    group = any(
+        gr.permission == "use" and gr.subject_type != "employee" and gr.matches(emp, site_id=site_id)
+        for gr in rows
+    )
+    denied = any(
+        gr.permission == "deny_use" and gr.subject_type == "employee" and gr.subject_value == emp.employee_id
+        and (site_id is None or gr.site_id == site_id or gr.site_id is None)
+        for gr in rows
+    )
+    return {"allowed": (direct or group) and not denied, "direct": direct, "group": group, "denied": denied}
+
+
+def set_employee_use_access(emp, app_code, site_id, allow):
+    """Update a single employee's 'use' access for (app_code, site_id)."""
+    rows = _use_grants_for_site(app_code, site_id)
+    direct = next(
+        (gr for gr in rows if gr.permission == "use" and gr.subject_type == "employee"
+         and gr.subject_value == emp.employee_id and gr.site_id == site_id),
+        None,
+    )
+    deny = next(
+        (gr for gr in rows if gr.permission == "deny_use" and gr.subject_type == "employee"
+         and gr.subject_value == emp.employee_id and gr.site_id == site_id),
+        None,
+    )
+    global_direct = any(
+        gr.permission == "use" and gr.subject_type == "employee"
+        and gr.subject_value == emp.employee_id and gr.site_id is None
+        for gr in rows
+    ) if site_id is not None else False
+    group_grants = [gr for gr in rows if gr.permission == "use" and gr.subject_type != "employee"]
+    _apply_emp_use_delta(emp, app_code, site_id, allow, direct, deny, group_grants, global_direct)
+
+
+def sync_module_employee_access(app_code, site_id, employees, allowed_emp_ids):
+    """Bulk-reconcile 'use' access across employees for (app_code, site_id) in one query."""
+    rows = _use_grants_for_site(app_code, site_id)
+    direct_map = {
+        gr.subject_value: gr for gr in rows
+        if gr.permission == "use" and gr.subject_type == "employee" and gr.site_id == site_id
+    }
+    deny_map = {
+        gr.subject_value: gr for gr in rows
+        if gr.permission == "deny_use" and gr.subject_type == "employee" and gr.site_id == site_id
+    }
+    global_direct_ids = {
+        gr.subject_value for gr in rows
+        if gr.permission == "use" and gr.subject_type == "employee" and gr.site_id is None
+    } if site_id is not None else set()
+    group_grants = [gr for gr in rows if gr.permission == "use" and gr.subject_type != "employee"]
+    for emp in employees:
+        _apply_emp_use_delta(
+            emp, app_code, site_id, emp.employee_id in allowed_emp_ids,
+            direct_map.get(emp.employee_id), deny_map.get(emp.employee_id),
+            group_grants, emp.employee_id in global_direct_ids,
+        )
