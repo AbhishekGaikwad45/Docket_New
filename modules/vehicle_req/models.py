@@ -308,23 +308,25 @@ def ensure_vr_table_ready():
                 tbl.create(db.engine, checkfirst=True)
         if insp.has_table(VehicleRequest.__tablename__):
             cols = {c["name"] for c in insp.get_columns(VehicleRequest.__tablename__)}
-            added = False
-            for col_name, col_type in (
-                ("personal_for", "VARCHAR(20)"),
-                ("family_member_name", "VARCHAR(150)"),
-                ("family_contact_no", "VARCHAR(50)"),
-                ("transit_details", "VARCHAR(255)"),
-                ("trip_kind", "VARCHAR(20) NOT NULL DEFAULT 'Single Trip'"),
-                ("return_pickup_location", "VARCHAR(255)"),
-                ("return_destination", "VARCHAR(255)"),
-                ("return_transit_details", "VARCHAR(255)"),
-                ("ticket_file", "VARCHAR(255)"),
-                ("ticket_missing_reason", "VARCHAR(255)"),
-            ):
-                if col_name not in cols:
-                    db.session.execute(text(f"ALTER TABLE {VehicleRequest.__tablename__} ADD COLUMN {col_name} {col_type}"))
-                    added = True
-            if added:
-                db.session.commit()
+            missing = [
+                (col_name, col_type)
+                for col_name, col_type in (
+                    ("personal_for", "VARCHAR(20)"),
+                    ("family_member_name", "VARCHAR(150)"),
+                    ("family_contact_no", "VARCHAR(50)"),
+                    ("transit_details", "VARCHAR(255)"),
+                    ("trip_kind", "VARCHAR(20) NOT NULL DEFAULT 'Single Trip'"),
+                    ("return_pickup_location", "VARCHAR(255)"),
+                    ("return_destination", "VARCHAR(255)"),
+                    ("return_transit_details", "VARCHAR(255)"),
+                    ("ticket_file", "VARCHAR(255)"),
+                    ("ticket_missing_reason", "VARCHAR(255)"),
+                )
+                if col_name not in cols
+            ]
+            if missing:
+                with db.engine.begin() as conn:
+                    for col_name, col_type in missing:
+                        conn.execute(text(f"ALTER TABLE {VehicleRequest.__tablename__} ADD COLUMN {col_name} {col_type}"))
     except Exception:
-        db.session.rollback()
+        pass
