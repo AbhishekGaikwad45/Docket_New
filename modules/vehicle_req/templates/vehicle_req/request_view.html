@@ -62,7 +62,10 @@
     <h2>1. Requestor Particulars</h2>
     <dl class="kv">
       <dt>Requisition No.</dt><dd class="mono">{{ req.req_no }}</dd>
-      <dt>Request Type</dt><dd>{{ req.request_type }}</dd>
+      <dt>Request Type</dt><dd>{{ req.request_type }}{% if req.request_type == 'Personal' %} · {{ req.personal_for or 'Self' }}{% endif %}</dd>
+      {% if req.request_type == 'Personal' and req.personal_for == 'Family' %}
+        <dt>Family Member</dt><dd>{{ req.family_member_name or '-' }} · {{ req.family_contact_no or '-' }}</dd>
+      {% endif %}
       <dt>Vehicle Required On</dt><dd>{{ req.required_on.strftime('%d %b %Y') }}</dd>
       <dt>Requestor</dt><dd>{{ req.requestor_name }} ({{ req.employee_code }})</dd>
       <dt>Department</dt><dd>{{ req.department or '-' }}</dd>
@@ -75,11 +78,26 @@
   <section class="card">
     <h2>2. Travel Details</h2>
     <dl class="kv">
-      <dt>Purpose of Travel</dt><dd>{{ req.purpose }}</dd>
+      {% if req.request_type != 'Personal' %}
+        <dt>Purpose of Travel</dt><dd>{{ req.purpose }}</dd>
+      {% endif %}
       <dt>Date &amp; Time of Travel</dt><dd>{{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</dd>
       <dt>Pickup Location</dt><dd>{{ req.pickup_location }}</dd>
       <dt>Destination</dt><dd>{{ req.destination }}</dd>
-      <dt>Return Required</dt><dd>{{ 'Yes' if req.return_required else 'No' }}{% if req.return_required and req.return_at %} ({{ req.return_at.strftime('%d %b %Y %I:%M %p') }}){% endif %}</dd>
+      {% if req.transit_details %}<dt>Bus / Train / Car / Flight</dt><dd>{{ req.transit_details }}</dd>{% endif %}
+      <dt>Trip Type</dt><dd>{{ req.trip_kind or ('Round Trip' if req.return_required else 'Single Trip') }}{% if req.return_required and req.return_at %} ({{ req.return_at.strftime('%d %b %Y %I:%M %p') }}){% endif %}</dd>
+      {% if req.return_required and (req.return_pickup_location or req.return_destination) %}
+        <dt>Return Pickup Location</dt><dd>{{ req.return_pickup_location or '-' }}</dd>
+        <dt>Return Destination</dt><dd>{{ req.return_destination or '-' }}</dd>
+      {% endif %}
+      {% if req.return_required and req.return_transit_details %}
+        <dt>Return Transit Details</dt><dd>{{ req.return_transit_details }}</dd>
+      {% endif %}
+      {% if req.ticket_file %}
+        <dt>Uploaded Ticket</dt><dd><a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">📄 {{ req.ticket_file.split('_', 2)[-1] if '_' in req.ticket_file else req.ticket_file }}</a></dd>
+      {% elif req.ticket_missing_reason %}
+        <dt>Ticket Not Uploaded</dt><dd>{{ req.ticket_missing_reason }}</dd>
+      {% endif %}
       <dt>Passengers</dt><dd>{{ req.passenger_count }}{% if req.passenger_names %} — {{ req.passenger_names }}{% endif %}</dd>
       {% if req.is_emergency %}<dt>Emergency Reason</dt><dd>{{ req.emergency_reason or '-' }}</dd>{% endif %}
     </dl>

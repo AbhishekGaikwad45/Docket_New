@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Masters - {{ title }} · Vehicle Requisition{% endblock %}
 {% macro field_input(name, label, ftype, required, value) -%}
-  {% if ftype is sequence and ftype is not string %}
+  {% if ftype == 'bool' %}
+    <select name="{{ name }}"><option value="0" {{ 'selected' if not value }}>No</option><option value="1" {{ 'selected' if value }}>Yes</option></select>
+  {% elif ftype is sequence and ftype is not string %}
     <select name="{{ name }}">{% for c in ftype %}<option {{ 'selected' if value == c }}>{{ c }}</option>{% endfor %}</select>
   {% else %}
     <input type="{{ 'number' if ftype == 'int' else 'text' }}" {{ 'min=1' if ftype == 'int' }} name="{{ name }}" value="{{ value if value is not none else '' }}" {{ 'required' if required }}>
@@ -45,7 +47,7 @@
   <tbody>
   {% for item in items %}
     <tr class="{{ '' if item.is_active else 'off' }}">
-      {% for name, label, ftype, required in fields %}<td>{{ item[name] if item[name] is not none else '' }}</td>{% endfor %}
+      {% for name, label, ftype, required in fields %}<td>{% if ftype == 'bool' %}<span class="badge {{ 'b-rejected' if item[name] else '' }}">{{ 'Yes' if item[name] else 'No' }}</span>{% else %}{{ item[name] if item[name] is not none else '' }}{% endif %}</td>{% endfor %}
       <td><span class="badge {{ 'b-approved' if item.is_active else '' }}">{{ 'Active' if item.is_active else 'Inactive' }}</span></td>
       <td class="right nowrap">
         <a class="btn btn-sm" href="?edit={{ item.id }}">Edit</a>

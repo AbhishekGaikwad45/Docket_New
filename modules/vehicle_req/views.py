@@ -4,7 +4,9 @@ shared Vehicle & Location masters, bidirectional Guest Requisition conflict guar
 import csv
 import io
 import re
+import uuid
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from flask import (
     Blueprint,
@@ -17,9 +19,11 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_from_directory,
     session,
     url_for,
 )
+from werkzeug.utils import secure_filename
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -32,14 +36,46 @@ from core.models import Activity, ApprovalTask, Employee, log_activity
 from core.notify import mark_read, notify
 from core.registry import get_setting, is_app_enabled_for_site
 from core.security import permission_required
-from modules.guest_house.models import GuestRequest, Location, Trip, Vehicle, vehicle_conflicts
+from modules.guest_house.models import (
+    GuestRequest,
+    Location,
+    Trip,
+    Vehicle,
+    ensure_location_ticket_ready,
+    vehicle_conflicts,
+)
+
+ALLOWED_TICKET_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _vr_ticket_upload_dir():
+    d = Path(current_app.instance_path) / "uploads" / "vr_tickets"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _location_labels(loc):
+    labels = {(loc.point_name or "").strip().lower()}
+    if loc.city:
+        labels.add(f"{loc.point_name} ({loc.city})".strip().lower())
+    return labels
+
+
+def _locations_require_ticket(locations, *chosen_names):
+    ticket_names = set()
+    for loc in locations:
+        if getattr(loc, "ticket_required", False):
+            ticket_names.update(_location_labels(loc))
+    return any((name or "").strip().lower() in ticket_names for name in chosen_names if name)
 
 from .models import (
     DEFAULT_TRIP_HOURS,
+    PERSONAL_FOR_OPTIONS,
     PERSONAL_TARIFFS,
     REQUEST_TYPES,
     STATUS_BADGES,
     STATUS_LABELS,
+    TRIP_KINDS,
     VR_ACTIVE_STATUSES,
     VR_BOOKED_STATUSES,
     VehiclePurpose,
@@ -557,20 +593,55 @@ def _form(req_id):
         reporting_time = _parse_time(f.get("reporting_time"))
         pickup_location = (f.get("pickup_location") or "").strip()
         destination = (f.get("destination") or "").strip()
-        return_required = f.get("return_required") == "1"
-        return_at = _parse_dt(f.get("return_at")) if return_required else None
+        transit_details = (f.get("transit_details") or "").strip()
+        trip_kind = (f.get("trip_kind") or "").strip()
+        return_date_val = _parse_date(f.get("return_date"))
+        return_time_val = _parse_time(f.get("return_time"))
+        legacy_return_at = _parse_dt(f.get("return_at"))
+        if trip_kind not in TRIP_KINDS:
+            if f.get("return_required") == "1":
+                if return_date_val and travel_date and return_date_val != travel_date:
+                    trip_kind = "Return"
+                elif legacy_return_at and travel_date and legacy_return_at.date() != travel_date:
+                    trip_kind = "Return"
+                else:
+                    trip_kind = "Round Trip"
+            else:
+                trip_kind = "Single Trip"
+
+        return_required = trip_kind in ("Round Trip", "Return")
+        if trip_kind == "Round Trip":
+            return_at = (
+                datetime.combine(travel_date, return_time_val)
+                if (travel_date and return_time_val)
+                else (datetime.combine(travel_date, legacy_return_at.time()) if (travel_date and legacy_return_at) else None)
+            )
+        elif trip_kind == "Return":
+            return_at = (
+                datetime.combine(return_date_val, return_time_val)
+                if (return_date_val and return_time_val)
+                else legacy_return_at
+            )
+        else:
+            return_at = None
+
+        return_pickup_location = (f.get("return_pickup_location") or "").strip() if return_required else ""
+        return_destination = (f.get("return_destination") or "").strip() if return_required else ""
+        return_transit_details = (f.get("return_transit_details") or "").strip() if return_required else ""
         passenger_count = f.get("passenger_count", type=int) or 1
         passenger_names = (f.get("passenger_names") or "").strip()
         is_emergency = f.get("is_emergency") == "1"
         emergency_reason = (f.get("emergency_reason") or "").strip()
         cost_center = (f.get("cost_center") or "").strip()
-        personal_trip_kind = (f.get("personal_trip_kind") or "").strip()
+        personal_for = (f.get("personal_for") or "Self").strip()
+        family_member_name = (f.get("family_member_name") or "").strip()
+        family_contact_no = (f.get("family_contact_no") or "").strip()
         declaration_accepted = f.get("declaration_accepted") == "1"
         declaration_signed_name = (f.get("declaration_signed_name") or "").strip() or g.user.name
         declaration_signed_date = _parse_date(f.get("declaration_signed_date")) or date.today()
 
         errors = []
-        if not purpose:
+        if req_type != "Personal" and not purpose:
             errors.append("Purpose of Travel is required.")
         if not travel_date or not reporting_time:
             errors.append("Date of Travel and Reporting Time are required.")
@@ -578,11 +649,41 @@ def _form(req_id):
             errors.append("Pickup Location and Destination are required.")
         if passenger_count < 1:
             errors.append("Number of Passengers must be at least 1.")
-        if return_required:
+        if trip_kind == "Round Trip":
             if not return_at:
-                errors.append("Return Date & Time is required when Return Required is Yes.")
+                errors.append("Return Time is required for Round Trip.")
             elif travel_date and reporting_time and return_at <= datetime.combine(travel_date, reporting_time):
-                errors.append("Return Date & Time must be after departure time.")
+                errors.append("Return Time must be after departure reporting time.")
+            if not return_pickup_location or not return_destination:
+                errors.append("Return Pickup Location and Return Destination are required for Round Trip.")
+        elif trip_kind == "Return":
+            if not return_at:
+                errors.append("Return Date and Return Time are required for Return.")
+            elif travel_date and return_at.date() <= travel_date:
+                errors.append("Return Date must be a different future date after Date of Travel (use Round Trip for same-day return).")
+            if not return_pickup_location or not return_destination:
+                errors.append("Return Pickup Location and Return Destination are required for Return.")
+
+        ticket_needed = _locations_require_ticket(
+            locations, pickup_location, destination, return_pickup_location, return_destination
+        )
+        ticket_not_available = f.get("ticket_not_available") == "1"
+        ticket_missing_reason = (f.get("ticket_missing_reason") or "").strip()
+        uploaded_ticket = request.files.get("ticket_file")
+        existing_ticket = (f.get("ticket_file_existing") or (editing.ticket_file if editing else "") or "").strip()
+        has_new_ticket = bool(uploaded_ticket and uploaded_ticket.filename)
+        ticket_orig_name = ""
+        if has_new_ticket and not ticket_not_available:
+            ticket_orig_name = Path(uploaded_ticket.filename).name
+            ext = Path(ticket_orig_name).suffix.lower()
+            if ext not in ALLOWED_TICKET_EXTS:
+                errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
+        if ticket_needed:
+            if ticket_not_available:
+                if not ticket_missing_reason:
+                    errors.append("Please enter a reason for not uploading the ticket.")
+            elif not has_new_ticket and not existing_ticket:
+                errors.append("Ticket upload is compulsory for the selected Pickup / Drop location (or select 'I do not have the ticket' and enter a reason).")
 
         if travel_date and reporting_time:
             travel_dt = datetime.combine(travel_date, reporting_time)
@@ -599,11 +700,21 @@ def _form(req_id):
                     errors.append("Please enter an Emergency Reason for requests within 24 hours.")
 
         if req_type == "Personal":
-            if personal_trip_kind not in PERSONAL_TARIFFS:
-                personal_trip_kind = "Round Trip" if return_required else "Single Trip"
+            if personal_for not in PERSONAL_FOR_OPTIONS:
+                personal_for = "Self"
+            if personal_for == "Family":
+                if not family_member_name:
+                    errors.append("Family member name is required for Personal (Family) travel.")
+                if not family_contact_no:
+                    errors.append("Family member contact number is required for Personal (Family) travel.")
+            purpose = "Personal"
+            personal_trip_kind = trip_kind
             if not declaration_accepted:
                 errors.append("Please accept the Personal Use Tariff Declaration (Rs. 700 / Rs. 1400).")
         else:
+            personal_for = None
+            family_member_name = None
+            family_contact_no = None
             personal_trip_kind = None
 
         # Cross-module rule: Employee with a Guest Requisition booking a vehicle cannot book in Vehicle Requisition
@@ -642,8 +753,31 @@ def _form(req_id):
         rec.reporting_time = reporting_time
         rec.pickup_location = pickup_location
         rec.destination = destination
+        rec.transit_details = transit_details or None
+        rec.trip_kind = trip_kind
         rec.return_required = return_required
         rec.return_at = return_at
+        rec.return_pickup_location = return_pickup_location if return_required else None
+        rec.return_destination = return_destination if return_required else None
+        rec.return_transit_details = (return_transit_details or None) if return_required else None
+        if not ticket_needed:
+            rec.ticket_file = None
+            rec.ticket_missing_reason = None
+        elif ticket_not_available:
+            rec.ticket_file = None
+            rec.ticket_missing_reason = ticket_missing_reason
+        elif has_new_ticket:
+            safe_name = secure_filename(ticket_orig_name) or "ticket.pdf"
+            unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
+            uploaded_ticket.save(_vr_ticket_upload_dir() / unique_name)
+            rec.ticket_file = unique_name
+            rec.ticket_missing_reason = None
+        elif existing_ticket:
+            rec.ticket_file = Path(existing_ticket).name
+            rec.ticket_missing_reason = None
+        else:
+            rec.ticket_file = None
+            rec.ticket_missing_reason = None
         rec.passenger_count = passenger_count
         rec.passenger_names = passenger_names
         rec.is_emergency = is_emergency
@@ -651,6 +785,9 @@ def _form(req_id):
         if req_type == "Personal":
             rec.cost_account = "Employee Account"
             rec.cost_center = None
+            rec.personal_for = personal_for
+            rec.family_member_name = family_member_name if personal_for == "Family" else None
+            rec.family_contact_no = family_contact_no if personal_for == "Family" else None
             rec.personal_trip_kind = personal_trip_kind
             rec.personal_charge = PERSONAL_TARIFFS[personal_trip_kind]
             rec.declaration_accepted = declaration_accepted
@@ -659,6 +796,9 @@ def _form(req_id):
         else:
             rec.cost_account = "Company Account"
             rec.cost_center = cost_center or None
+            rec.personal_for = None
+            rec.family_member_name = None
+            rec.family_contact_no = None
             rec.personal_trip_kind = None
             rec.personal_charge = None
             rec.declaration_accepted = False
@@ -804,6 +944,13 @@ def cancel(req_id):
     db.session.commit()
     flash(f"{req.req_no} cancelled.", "success")
     return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.get("/uploaded-tickets/<path:filename>")
+@P("use", "desk", "reports", "admin")
+def download_uploaded_ticket(filename):
+    safe = Path(filename).name
+    return send_from_directory(_vr_ticket_upload_dir(), safe)
 
 
 @bp.get("/requests/<int:req_id>/ticket")
@@ -1098,15 +1245,20 @@ def masters_index():
 @P("masters", "desk")
 def masters(kind):
     from modules.guest_house.views import MASTERS as GH_MASTERS
+    gh_loc_model, gh_loc_title, gh_loc_fields = GH_MASTERS["locations"]
     vr_masters = {
         "vehicles": GH_MASTERS["vehicles"],
-        "locations": GH_MASTERS["locations"],
+        "locations": (gh_loc_model, gh_loc_title, list(gh_loc_fields) + [
+            ("ticket_required", "Ticket Required", "bool", False),
+        ]),
         "purposes": (VehiclePurpose, "Purpose types", [
             ("name", "Purpose type", "text", True),
             ("description", "Description", "text", False),
         ]),
     }
     model, title, fields = vr_masters.get(kind) or vr_masters.get(kind.replace("_", "-")) or abort(404)
+    if model is Location:
+        ensure_location_ticket_ready()
     sid = g.get("site_id")
 
     if request.method == "POST":
@@ -1129,6 +1281,9 @@ def masters(kind):
         else:
             for name, label, ftype, required in fields:
                 raw = request.form.get(name, "").strip()
+                if ftype == "bool":
+                    setattr(item, name, raw.lower() in ("1", "true", "yes", "on"))
+                    continue
                 if required and not raw:
                     flash(f"{label} is required.", "error")
                     return redirect(url_for("vehicle_req.masters", kind=kind, edit=item.id or None))

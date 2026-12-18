@@ -15,7 +15,7 @@
 </div>
 {% endif %}
 
-<form method="post" class="stack" id="vrForm">
+<form method="post" class="stack" id="vrForm" enctype="multipart/form-data">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
 
   <!-- Header: Request Type -->
@@ -24,7 +24,11 @@
       <h2>Request Type</h2>
       <span class="badge b-arranged">{{ g.site.name if g.site else 'Port Location' }}</span>
     </div>
-    {% set chosen_type = req.request_type if req else 'Official' %}
+    {% set posted = request.method == 'POST' %}
+    {% set chosen_type = (request.form.get('request_type') if posted else none) or (req.request_type if req else 'Official') %}
+    {% set chosen_pfor = (request.form.get('personal_for') if posted else none) or (req.personal_for if req and req.personal_for else 'Self') %}
+    {% set fam_name = (request.form.get('family_member_name') if posted else none) or (req.family_member_name if req and req.family_member_name else '') %}
+    {% set fam_phone = (request.form.get('family_contact_no') if posted else none) or (req.family_contact_no if req and req.family_contact_no else '') %}
     <div class="row" style="gap:20px;margin-top:6px">
       <label class="row" style="gap:6px;margin:0;cursor:pointer">
         <input type="radio" name="request_type" value="Official" {{ 'checked' if chosen_type == 'Official' }} onchange="toggleReqType()">
@@ -34,6 +38,34 @@
         <input type="radio" name="request_type" value="Personal" {{ 'checked' if chosen_type == 'Personal' }} onchange="toggleReqType()">
         <b>Personal</b>
       </label>
+    </div>
+
+    <div id="personal_for_wrap" style="display:{{ 'block' if chosen_type == 'Personal' else 'none' }};margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+      <div class="field" style="margin-bottom:8px">
+        <label class="req">Personal Travel For</label>
+        <div class="row" style="gap:20px;margin-top:4px">
+          <label class="row" style="gap:6px;margin:0;cursor:pointer">
+            <input type="radio" name="personal_for" value="Self" {{ 'checked' if chosen_pfor != 'Family' }} onchange="togglePersonalFor()">
+            <b>Self</b> <span class="muted small">(travel request for yourself)</span>
+          </label>
+          <label class="row" style="gap:6px;margin:0;cursor:pointer">
+            <input type="radio" name="personal_for" value="Family" {{ 'checked' if chosen_pfor == 'Family' }} onchange="togglePersonalFor()">
+            <b>Family</b> <span class="muted small">(enter family member's contact details)</span>
+          </label>
+        </div>
+      </div>
+      <div id="family_details_wrap" class="grid g2" style="display:{{ 'grid' if chosen_type == 'Personal' and chosen_pfor == 'Family' else 'none' }};margin-top:8px">
+        <div class="field">
+          <label class="req" for="family_member_name">Family Member Name</label>
+          <input type="text" id="family_member_name" name="family_member_name" value="{{ fam_name }}"
+                 placeholder="Full name of family member" {{ 'required' if chosen_type == 'Personal' and chosen_pfor == 'Family' }}>
+        </div>
+        <div class="field">
+          <label class="req" for="family_contact_no">Family Member Contact Number</label>
+          <input type="tel" id="family_contact_no" name="family_contact_no" value="{{ fam_phone }}"
+                 placeholder="10-digit mobile number" {{ 'required' if chosen_type == 'Personal' and chosen_pfor == 'Family' }}>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -62,10 +94,10 @@
   <section class="card">
     <h2>2. Travel Details</h2>
     <div class="grid g2">
-      <div class="field" style="grid-column:span 2"><label class="req" for="purpose">Purpose of Travel</label>
+      <div class="field" id="purpose_field_wrap" style="grid-column:span 2;display:{{ 'none' if chosen_type == 'Personal' else 'block' }}"><label class="req" for="purpose">Purpose of Travel</label>
         <div class="vr-loc-combo" data-purpose-combo>
-          <input type="text" id="purpose" name="purpose" autocomplete="off" required
-                 value="{{ req.purpose if req else '' }}" placeholder="Select or type purpose of travel">
+          <input type="text" id="purpose" name="purpose" autocomplete="off" {{ 'required' if chosen_type != 'Personal' }}
+                 value="{{ req.purpose if req and req.request_type != 'Personal' else '' }}" placeholder="Select or type purpose of travel">
           <span class="vr-loc-arrow" aria-hidden="true">▾</span>
           <div class="vr-loc-menu" hidden></div>
         </div>
@@ -92,20 +124,99 @@
         </div>
       </div>
 
-      <div class="field"><label>Return Required <span class="muted small">(reminder for arrangements)</span></label>
-        {% set ret_yes = req.return_required if req else false %}
-        <div class="yn" role="radiogroup">
-          <input type="radio" id="ret_yes" name="return_required" value="1" {{ 'checked' if ret_yes }} onchange="toggleReturn()">
-          <label for="ret_yes">Yes</label>
-          <input type="radio" id="ret_no" name="return_required" value="0" {{ 'checked' if not ret_yes }} onchange="toggleReturn()">
-          <label for="ret_no">No</label>
+      {% set transit_val = (request.form.get('transit_details') if request.method == 'POST' else none) or (req.transit_details if req and req.transit_details else '') %}
+      <div class="field" style="grid-column:span 2">
+        <label for="transit_details">Bus / Train / Car / Flight Details <span class="muted small">(optional)</span></label>
+        <input type="text" id="transit_details" name="transit_details" value="{{ transit_val }}"
+               placeholder="e.g. Train No. 10111 Konkan Kanya Exp, Bus details, Flight AI-101, or Car details">
+      </div>
+
+      {% set existing_ticket_val = (request.form.get('ticket_file_existing') if request.method == 'POST' else none) or (req.ticket_file if req and req.ticket_file else '') %}
+      {% set no_ticket_checked = (request.form.get('ticket_not_available') == '1') if request.method == 'POST' else (true if (req and req.ticket_missing_reason and not req.ticket_file) else false) %}
+      {% set no_ticket_reason_val = (request.form.get('ticket_missing_reason') if request.method == 'POST' else none) or (req.ticket_missing_reason if req and req.ticket_missing_reason else '') %}
+      <div class="field" id="ticket_upload_wrap" style="grid-column:span 2;display:none;padding:12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px">
+        <div id="ticket_file_input_wrap">
+          <label class="req" for="ticket_file">Travel Ticket Upload <span class="muted small">(compulsory for selected Pickup / Drop location · PDF / Image)</span></label>
+          <input type="file" id="ticket_file" name="ticket_file" accept=".pdf,.png,.jpg,.jpeg,.webp">
+          {% if existing_ticket_val %}
+            <input type="hidden" id="ticket_file_existing" name="ticket_file_existing" value="{{ existing_ticket_val }}">
+            <div class="small" style="margin-top:6px">
+              Current ticket: <a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=existing_ticket_val) }}" target="_blank">{{ existing_ticket_val.split('_', 2)[-1] if '_' in existing_ticket_val else existing_ticket_val }}</a>
+              <span class="muted">(upload a new file to replace)</span>
+            </div>
+          {% endif %}
+        </div>
+        <label class="row" style="gap:8px;margin-top:10px;cursor:pointer">
+          <input type="checkbox" id="ticket_not_available" name="ticket_not_available" value="1" {{ 'checked' if no_ticket_checked }} onchange="updateTicketRequired()" style="width:auto">
+          <span>I do not have the ticket right now (provide reason)</span>
+        </label>
+        <div id="ticket_reason_wrap" style="display:{{ 'block' if no_ticket_checked else 'none' }};margin-top:8px">
+          <label class="req" for="ticket_missing_reason">Reason for not uploading ticket</label>
+          <input type="text" id="ticket_missing_reason" name="ticket_missing_reason" value="{{ no_ticket_reason_val }}"
+                 placeholder="Enter reason">
         </div>
       </div>
 
-      <div class="field" id="return_at_wrap" style="display:{{ 'block' if ret_yes else 'none' }}">
-        <label class="req" for="return_at">Return Date &amp; Time</label>
-        <input type="datetime-local" id="return_at" name="return_at"
-               value="{{ req.return_at.strftime('%Y-%m-%dT%H:%M') if req and req.return_at else '' }}">
+      {% set chosen_trip = (request.form.get('trip_kind') if request.method == 'POST' else none) or (req.trip_kind if req and req.trip_kind else ('Round Trip' if (req and req.return_required) else 'Single Trip')) %}
+      {% set ret_yes = chosen_trip in ('Round Trip', 'Return') %}
+      {% set ret_diff_date = chosen_trip == 'Return' %}
+      {% set ret_date_val = (request.form.get('return_date') if request.method == 'POST' else none) or (req.return_at.strftime('%Y-%m-%d') if req and req.return_at and chosen_trip == 'Return' else '') %}
+      {% set ret_time_val = (request.form.get('return_time') if request.method == 'POST' else none) or (req.return_at.strftime('%H:%M') if req and req.return_at else '') %}
+      {% set ret_pickup_val = (request.form.get('return_pickup_location') if request.method == 'POST' else none) or (req.return_pickup_location if req and req.return_pickup_location else '') %}
+      {% set ret_dest_val = (request.form.get('return_destination') if request.method == 'POST' else none) or (req.return_destination if req and req.return_destination else '') %}
+      <div class="field" style="grid-column:span 2"><label>Trip Type</label>
+        <div class="yn" role="radiogroup">
+          <input type="radio" id="trip_single" name="trip_kind" value="Single Trip" {{ 'checked' if chosen_trip == 'Single Trip' }} onchange="toggleReturn()">
+          <label for="trip_single">Single Trip</label>
+          <input type="radio" id="trip_round" name="trip_kind" value="Round Trip" {{ 'checked' if chosen_trip == 'Round Trip' }} onchange="toggleReturn()">
+          <label for="trip_round">Round Trip (Same Date)</label>
+          <input type="radio" id="trip_return" name="trip_kind" value="Return" {{ 'checked' if chosen_trip == 'Return' }} onchange="toggleReturn()">
+          <label for="trip_return">Return (Different Date)</label>
+        </div>
+      </div>
+
+      <div id="return_at_wrap" style="grid-column:span 2;display:{{ 'block' if ret_yes else 'none' }};padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px" id="return_heading">
+          {{ 'Return Journey Details (Different Date)' if ret_diff_date else 'Round Trip Return Details (Same Date as Pickup)' }}
+        </div>
+        <div class="grid g2">
+          <div class="field" id="return_date_wrap" style="display:{{ 'block' if ret_diff_date else 'none' }}">
+            <label class="req" for="return_date">Return Date</label>
+            <input type="date" id="return_date" name="return_date" value="{{ ret_date_val }}" {{ 'required' if ret_diff_date }}>
+          </div>
+          <div class="field" id="return_same_date_note" style="display:{{ 'none' if ret_diff_date else 'block' }}">
+            <label>Return Date</label>
+            <input type="text" id="return_same_date_display" value="Same as Date of Travel (pickup date)" readonly>
+          </div>
+          <div class="field">
+            <label class="req" for="return_time">Return Time</label>
+            <input type="time" id="return_time" name="return_time" value="{{ ret_time_val }}" {{ 'required' if ret_yes }}>
+          </div>
+          <div class="field">
+            <label class="req" for="return_pickup_location">Return Pickup Location</label>
+            <div class="vr-loc-combo" data-loc-combo>
+              <input type="text" id="return_pickup_location" name="return_pickup_location" autocomplete="off"
+                     value="{{ ret_pickup_val }}" placeholder="Select or type return pickup location" {{ 'required' if ret_yes }}>
+              <span class="vr-loc-arrow" aria-hidden="true">▾</span>
+              <div class="vr-loc-menu" hidden></div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="req" for="return_destination">Return Destination</label>
+            <div class="vr-loc-combo" data-loc-combo>
+              <input type="text" id="return_destination" name="return_destination" autocomplete="off"
+                     value="{{ ret_dest_val }}" placeholder="Select or type return destination" {{ 'required' if ret_yes }}>
+              <span class="vr-loc-arrow" aria-hidden="true">▾</span>
+              <div class="vr-loc-menu" hidden></div>
+            </div>
+          </div>
+          {% set ret_transit_val = (request.form.get('return_transit_details') if request.method == 'POST' else none) or (req.return_transit_details if req and req.return_transit_details else '') %}
+          <div class="field" style="grid-column:span 2">
+            <label for="return_transit_details">Return Bus / Train / Car / Flight Details <span class="muted small">(optional)</span></label>
+            <input type="text" id="return_transit_details" name="return_transit_details" value="{{ ret_transit_val }}"
+                   placeholder="e.g. Return train / bus / flight number or car details">
+          </div>
+        </div>
       </div>
 
       <div class="field"><label class="req" for="passenger_count">Number of Passengers</label>
@@ -141,12 +252,9 @@
     <h2>3. Cost Responsibility &amp; Declaration (Personal Use)</h2>
     <div class="grid g2" style="margin-bottom:10px">
       <div class="field"><label>Account</label><input type="text" value="Employee Account" readonly></div>
-      <div class="field"><label for="personal_trip_kind">Journey Tariff</label>
-        {% set pkind = req.personal_trip_kind if req and req.personal_trip_kind else ('Round Trip' if (req and req.return_required) else 'Single Trip') %}
-        <select id="personal_trip_kind" name="personal_trip_kind">
-          <option value="Single Trip" {{ 'selected' if pkind == 'Single Trip' }}>Single Trip (Pickup or Drop only) - Rs. 700/-</option>
-          <option value="Round Trip" {{ 'selected' if pkind == 'Round Trip' }}>Round Trip (Up &amp; Down) - Rs. 1400/-</option>
-        </select>
+      <div class="field" id="personal_tariff_wrap"><label for="personal_tariff_display">Journey Tariff</label>
+        <input type="text" id="personal_tariff_display" readonly
+               value="{{ (chosen_trip ~ ' (Up & Down) - Rs. 1400/-') if ret_yes else 'Single Trip (Pickup or Drop only) - Rs. 700/-' }}">
       </div>
     </div>
     <p style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.5">
@@ -213,7 +321,9 @@ const VR_LOCATIONS = [
   {% for loc in locations %}
   {
     label: {{ (loc.point_name ~ (' (' ~ loc.city ~ ')' if loc.city else ''))|tojson }},
-    type: {{ (loc.location_type or 'Domestic')|tojson }}
+    point: {{ loc.point_name|tojson }},
+    type: {{ (loc.location_type or 'Domestic')|tojson }},
+    ticket_required: {{ 'true' if loc.ticket_required else 'false' }}
   },
   {% endfor %}
 ];
@@ -247,7 +357,10 @@ function initVrCombo(wrap, listData, fallbackBadge = '') {
     menu.innerHTML = matches.map(l => `
       <div class="vr-loc-opt" data-val="${_esc(l.label)}">
         <span>${_esc(l.label)}</span>
-        ${(l.type || fallbackBadge) ? `<span class="vr-loc-type">${_esc(l.type || fallbackBadge)}</span>` : ''}
+        <span style="display:inline-flex;gap:4px;align-items:center">
+          ${l.ticket_required ? '<span class="vr-loc-type" style="background:#fef3c7;color:#92400e">Ticket Req.</span>' : ''}
+          ${(l.type || fallbackBadge) ? `<span class="vr-loc-type">${_esc(l.type || fallbackBadge)}</span>` : ''}
+        </span>
       </div>
     `).join('');
     menu.hidden = false;
@@ -255,7 +368,8 @@ function initVrCombo(wrap, listData, fallbackBadge = '') {
 
   input.addEventListener('focus', () => render(''));
   input.addEventListener('click', () => render(input.value === input.defaultValue ? '' : input.value));
-  input.addEventListener('input', () => render(input.value));
+  input.addEventListener('input', () => { render(input.value); updateTicketRequired(); });
+  input.addEventListener('change', () => updateTicketRequired());
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') menu.hidden = true;
   });
@@ -265,26 +379,108 @@ function initVrCombo(wrap, listData, fallbackBadge = '') {
     e.preventDefault();
     input.value = opt.dataset.val || '';
     menu.hidden = true;
+    updateTicketRequired();
   });
   document.addEventListener('pointerdown', (e) => {
     if (!wrap.contains(e.target)) menu.hidden = true;
   });
 }
 
+function updateTicketRequired() {
+  const tripKind = document.querySelector('input[name="trip_kind"]:checked')?.value || "Single Trip";
+  const hasReturn = tripKind === "Round Trip" || tripKind === "Return";
+  const locIds = hasReturn
+    ? ["pickup_location", "destination", "return_pickup_location", "return_destination"]
+    : ["pickup_location", "destination"];
+  const selectedVals = locIds
+    .map(id => (document.getElementById(id)?.value || "").trim().toLowerCase())
+    .filter(Boolean);
+  const ticketNeeded = selectedVals.some(val =>
+    VR_LOCATIONS.some(l => l.ticket_required && (l.label.toLowerCase() === val || (l.point || "").toLowerCase() === val))
+  );
+  const wrap = document.getElementById("ticket_upload_wrap");
+  const fileWrap = document.getElementById("ticket_file_input_wrap");
+  const fileInp = document.getElementById("ticket_file");
+  const noTicketChk = document.getElementById("ticket_not_available");
+  const reasonWrap = document.getElementById("ticket_reason_wrap");
+  const reasonInp = document.getElementById("ticket_missing_reason");
+  const hasExisting = Boolean(document.getElementById("ticket_file_existing")?.value);
+  const noTicket = Boolean(noTicketChk?.checked);
+  if (wrap) wrap.style.display = ticketNeeded ? "block" : "none";
+  if (fileWrap) fileWrap.style.display = (ticketNeeded && !noTicket) ? "block" : "none";
+  if (fileInp) fileInp.required = Boolean(ticketNeeded && !noTicket && !hasExisting);
+  if (reasonWrap) reasonWrap.style.display = (ticketNeeded && noTicket) ? "block" : "none";
+  if (reasonInp) reasonInp.required = Boolean(ticketNeeded && noTicket);
+}
+
 document.querySelectorAll('[data-loc-combo]').forEach(w => initVrCombo(w, VR_LOCATIONS));
 document.querySelectorAll('[data-purpose-combo]').forEach(w => initVrCombo(w, VR_PURPOSES));
+updateTicketRequired();
 
 function toggleReqType() {
   const isPersonal = document.querySelector('input[name="request_type"][value="Personal"]')?.checked;
   document.getElementById("official_cost_card").style.display = isPersonal ? "none" : "block";
   document.getElementById("personal_decl_card").style.display = isPersonal ? "block" : "none";
+  const pforWrap = document.getElementById("personal_for_wrap");
+  if (pforWrap) pforWrap.style.display = isPersonal ? "block" : "none";
+  const purposeWrap = document.getElementById("purpose_field_wrap");
+  const purposeInp = document.getElementById("purpose");
+  if (purposeWrap) purposeWrap.style.display = isPersonal ? "none" : "block";
+  if (purposeInp) purposeInp.required = !isPersonal;
+  togglePersonalFor();
+}
+function togglePersonalFor() {
+  const isPersonal = document.querySelector('input[name="request_type"][value="Personal"]')?.checked;
+  const isFamily = document.querySelector('input[name="personal_for"][value="Family"]')?.checked;
+  const showFamily = Boolean(isPersonal && isFamily);
+  const famWrap = document.getElementById("family_details_wrap");
+  if (famWrap) famWrap.style.display = showFamily ? "grid" : "none";
+  const famName = document.getElementById("family_member_name");
+  const famPhone = document.getElementById("family_contact_no");
+  if (famName) famName.required = showFamily;
+  if (famPhone) famPhone.required = showFamily;
 }
 function toggleReturn() {
-  const yes = document.getElementById("ret_yes")?.checked;
-  document.getElementById("return_at_wrap").style.display = yes ? "block" : "none";
-  const kindSel = document.getElementById("personal_trip_kind");
-  if (kindSel) kindSel.value = yes ? "Round Trip" : "Single Trip";
+  const tripKind = document.querySelector('input[name="trip_kind"]:checked')?.value || "Single Trip";
+  const hasReturn = tripKind === "Round Trip" || tripKind === "Return";
+  const isDiffDate = tripKind === "Return";
+  const wrap = document.getElementById("return_at_wrap");
+  if (wrap) wrap.style.display = hasReturn ? "block" : "none";
+  const heading = document.getElementById("return_heading");
+  if (heading) {
+    heading.textContent = isDiffDate
+      ? "Return Journey Details (Different Date)"
+      : "Round Trip Return Details (Same Date as Pickup)";
+  }
+  const rdateWrap = document.getElementById("return_date_wrap");
+  const sameNote = document.getElementById("return_same_date_note");
+  if (rdateWrap) rdateWrap.style.display = isDiffDate ? "block" : "none";
+  if (sameNote) sameNote.style.display = isDiffDate ? "none" : "block";
+  const rdate = document.getElementById("return_date");
+  if (rdate) rdate.required = isDiffDate;
+  for (const id of ["return_time", "return_pickup_location", "return_destination"]) {
+    const el = document.getElementById(id);
+    if (el) el.required = hasReturn;
+  }
+  const tdate = document.getElementById("travel_date");
+  const sameDisp = document.getElementById("return_same_date_display");
+  if (sameDisp) {
+    sameDisp.value = (tdate && tdate.value) ? `Same as pickup (${tdate.value})` : "Same as Date of Travel (pickup date)";
+  }
+  if (rdate && tdate && tdate.value) {
+    const d = new Date(tdate.value + "T00:00:00");
+    d.setDate(d.getDate() + 1);
+    rdate.min = d.toISOString().slice(0, 10);
+  }
+  const tariff = document.getElementById("personal_tariff_display");
+  if (tariff) {
+    tariff.value = hasReturn
+      ? `${tripKind} (Up & Down) - Rs. 1400/-`
+      : "Single Trip (Pickup or Drop only) - Rs. 700/-";
+  }
+  updateTicketRequired();
 }
+document.getElementById("travel_date")?.addEventListener("change", toggleReturn);
 function toggleEmergency() {
   const chk = document.getElementById("is_emergency")?.checked;
   document.getElementById("emergency_reason_wrap").style.display = chk ? "block" : "none";

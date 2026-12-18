@@ -6,11 +6,18 @@
 <section class="card" style="margin-bottom:14px">
   <div class="grid g3">
     <div><b>Requestor:</b> {{ req.requestor_name }} ({{ req.employee_code }})</div>
-    <div><b>Type:</b> {{ req.request_type }} ({{ req.cost_account }})</div>
+    <div><b>Type:</b> {{ req.request_type }}{% if req.request_type == 'Personal' %} ({{ req.personal_for or 'Self' }}){% endif %} ({{ req.cost_account }})</div>
+    {% if req.request_type == 'Personal' and req.personal_for == 'Family' %}
+    <div><b>Family Member:</b> {{ req.family_member_name or '-' }} ({{ req.family_contact_no or '-' }})</div>
+    {% endif %}
     <div><b>Travel:</b> {{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</div>
     <div><b>Pickup:</b> {{ req.pickup_location }}</div>
     <div><b>Destination:</b> {{ req.destination }}</div>
-    <div><b>Return:</b> {{ req.return_at.strftime('%d %b %Y %I:%M %p') if req.return_required and req.return_at else 'No' }}</div>
+    <div><b>Return:</b> {{ req.return_at.strftime('%d %b %Y %I:%M %p') if req.return_required and req.return_at else 'No' }}{% if req.return_required and (req.return_pickup_location or req.return_destination) %} ({{ req.return_pickup_location or '-' }} &rarr; {{ req.return_destination or '-' }}){% endif %}</div>
+    {% if req.transit_details %}<div><b>Transit:</b> {{ req.transit_details }}</div>{% endif %}
+    {% if req.return_required and req.return_transit_details %}<div><b>Return Transit:</b> {{ req.return_transit_details }}</div>{% endif %}
+    {% if req.ticket_file %}<div><b>Uploaded Ticket:</b> <a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">View Ticket</a></div>
+    {% elif req.ticket_missing_reason %}<div><b>Ticket Reason:</b> {{ req.ticket_missing_reason }}</div>{% endif %}
   </div>
 </section>
 
