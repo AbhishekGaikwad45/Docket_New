@@ -167,10 +167,13 @@ def ensure_location_ticket_ready():
             return
         cols = {c["name"] for c in insp.get_columns(Location.__tablename__)}
         if "ticket_required" not in cols:
-            db.session.execute(text(f"ALTER TABLE {Location.__tablename__} ADD COLUMN ticket_required BOOLEAN NOT NULL DEFAULT 0"))
-            db.session.commit()
+            bool_default = "FALSE" if db.engine.dialect.name == "postgresql" else "0"
+            with db.engine.begin() as conn:
+                conn.execute(text(
+                    f"ALTER TABLE {Location.__tablename__} ADD COLUMN ticket_required BOOLEAN NOT NULL DEFAULT {bool_default}"
+                ))
     except Exception:
-        db.session.rollback()
+        pass
 
 class FoodLocation(db.Model):
     __tablename__ = "gh_food_locations"

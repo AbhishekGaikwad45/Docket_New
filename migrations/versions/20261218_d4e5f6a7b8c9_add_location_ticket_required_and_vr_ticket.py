@@ -21,7 +21,7 @@ def upgrade():
         cols = {c['name'] for c in insp.get_columns('gh_locations')}
         if 'ticket_required' not in cols:
             with op.batch_alter_table('gh_locations') as batch:
-                batch.add_column(sa.Column('ticket_required', sa.Boolean(), nullable=False, server_default=sa.text('0')))
+                batch.add_column(sa.Column('ticket_required', sa.Boolean(), nullable=False, server_default=sa.false()))
     if insp.has_table('vr_requests'):
         cols = {c['name'] for c in insp.get_columns('vr_requests')}
         if 'ticket_file' not in cols:

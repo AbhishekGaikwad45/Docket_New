@@ -246,6 +246,7 @@ def approval_record(ref_id):
 
 
 def badge(emp):
+    ensure_vr_table_ready()
     sid = getattr(g, "site_id", None)
     if not is_app_enabled_for_site(CODE, sid):
         return 0
@@ -264,6 +265,7 @@ def badge(emp):
 
 
 def user_requests(emp):
+    ensure_vr_table_ready()
     return VehicleRequest.query.filter_by(applicant_id=emp.employee_id).order_by(VehicleRequest.id.desc()).limit(10).all()
 
 
