@@ -35,6 +35,7 @@
     {% set chosen_trip = (request.form.get('trip_kind') if posted else none) or (req.trip_kind if req and req.trip_kind else ('Round Trip' if (req and req.return_required) else 'Single Trip')) %}
     {% set ret_yes = chosen_trip in ('Round Trip', 'Return') %}
     {% set is_round_trip = chosen_trip == 'Round Trip' %}
+    {% set is_jaigarh_round_trip = is_round_trip and is_jaigarh %}
     {% set ret_diff_date = chosen_trip == 'Return' %}
     <div class="row" style="gap:20px;margin-top:6px">
       {% if 'Official' in enabled_types %}
@@ -58,7 +59,7 @@
           <input type="radio" id="trip_single" name="trip_kind" value="Single Trip" {{ 'checked' if chosen_trip == 'Single Trip' }} onchange="toggleReturn()">
           <label for="trip_single">Single Trip</label>
           <input type="radio" id="trip_round" name="trip_kind" value="Round Trip" {{ 'checked' if chosen_trip == 'Round Trip' }} onchange="toggleReturn()">
-          <label for="trip_round">Round Trip (Ratnagiri · Same Date)</label>
+          <label for="trip_round">{{ 'Round Trip (Ratnagiri · Same Date)' if is_jaigarh else 'Round Trip (Same Date)' }}</label>
           <input type="radio" id="trip_return" name="trip_kind" value="Return" {{ 'checked' if chosen_trip == 'Return' }} onchange="toggleReturn()">
           <label for="trip_return">Return (Different Date · Pickup &amp; Drop)</label>
         </div>
@@ -141,18 +142,20 @@
             <div class="vr-loc-menu" hidden></div>
           </div>
         </div>
-        <div class="field" id="destination_input_wrap" style="display:{{ 'none' if is_round_trip else 'block' }}"><label class="req" for="destination">Drop / Destination</label>
+        <div class="field" id="destination_input_wrap" style="display:{{ 'none' if is_jaigarh_round_trip else 'block' }}"><label class="req" for="destination">Drop / Destination</label>
           <div class="vr-loc-combo" data-loc-combo>
-            <input type="text" id="destination" name="destination" autocomplete="off" {{ 'required' if not is_round_trip }}
-                   value="{{ req.destination if req and req.trip_kind != 'Round Trip' else '' }}" placeholder="Select or type drop / destination">
+            <input type="text" id="destination" name="destination" autocomplete="off" {{ 'required' if not is_jaigarh_round_trip }}
+                   value="{{ (request.form.get('destination') if posted else none) or (req.destination if req and (not is_jaigarh or req.trip_kind != 'Round Trip') else '') }}" placeholder="Select or type drop / destination">
             <span class="vr-loc-arrow" aria-hidden="true">▾</span>
             <div class="vr-loc-menu" hidden></div>
           </div>
         </div>
-        <div class="field" id="round_trip_dest_wrap" style="display:{{ 'block' if is_round_trip else 'none' }}">
+        {% if is_jaigarh %}
+        <div class="field" id="round_trip_dest_wrap" style="display:{{ 'block' if is_jaigarh_round_trip else 'none' }}">
           <label>Drop / Destination</label>
           <input type="text" value="Ratnagiri" readonly>
         </div>
+        {% endif %}
 
         {% set transit_val = (request.form.get('transit_details') if request.method == 'POST' else none) or (req.transit_details if req and req.transit_details else '') %}
         <div class="field" id="onward_transit_wrap" style="grid-column:span 2;display:{{ 'none' if is_round_trip else 'block' }}">
@@ -198,7 +201,7 @@
       {% set ret_dest_val = (request.form.get('return_destination') if request.method == 'POST' else none) or (req.return_destination if req and req.return_destination else '') %}
       <div id="return_at_wrap" style="grid-column:span 2;display:{{ 'block' if ret_yes else 'none' }};padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px">
         <div style="font-weight:600;font-size:13.5px;margin-bottom:8px" id="return_heading">
-          {{ 'Return Journey Details (Different Date · Pickup & Drop)' if ret_diff_date else 'Round Trip Return Time (Same Date · Ratnagiri)' }}
+          {{ 'Return Journey Details (Different Date · Pickup & Drop)' if ret_diff_date else ('Round Trip Return Time (Same Date · Ratnagiri)' if is_jaigarh else 'Round Trip Return Time (Same Date)') }}
         </div>
         <div class="grid g2">
           <div class="field" id="return_date_wrap" style="display:{{ 'block' if ret_diff_date else 'none' }}">
@@ -356,6 +359,8 @@ const VR_PURPOSES = [
   {% endfor %}
 ];
 
+const IS_JAIGARH_SITE = {{ 'true' if is_jaigarh else 'false' }};
+
 function _esc(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -418,7 +423,7 @@ function initVrCombo(wrap, listData, fallbackBadge = '') {
 
 function updateTicketRequired() {
   const tripKind = document.querySelector('input[name="trip_kind"]:checked')?.value || "Single Trip";
-  const locIds = tripKind === "Round Trip"
+  const locIds = (tripKind === "Round Trip" && IS_JAIGARH_SITE)
     ? ["pickup_location"]
     : (tripKind === "Return"
       ? ["pickup_location", "destination", "return_pickup_location", "return_destination"]
@@ -507,19 +512,20 @@ function togglePersonalFor() {
 function toggleReturn() {
   const tripKind = document.querySelector('input[name="trip_kind"]:checked')?.value || "Single Trip";
   const isRoundTrip = tripKind === "Round Trip";
+  const isJaigarhRoundTrip = isRoundTrip && IS_JAIGARH_SITE;
   const isDiffDate = tripKind === "Return";
   const hasReturn = isRoundTrip || isDiffDate;
 
   const destWrap = document.getElementById("destination_input_wrap");
   const rtDestWrap = document.getElementById("round_trip_dest_wrap");
   const transitWrap = document.getElementById("onward_transit_wrap");
-  if (destWrap) destWrap.style.display = isRoundTrip ? "none" : "block";
-  if (rtDestWrap) rtDestWrap.style.display = isRoundTrip ? "block" : "none";
+  if (destWrap) destWrap.style.display = isJaigarhRoundTrip ? "none" : "block";
+  if (rtDestWrap) rtDestWrap.style.display = isJaigarhRoundTrip ? "block" : "none";
   if (transitWrap) transitWrap.style.display = isRoundTrip ? "none" : "block";
   const pickupEl = document.getElementById("pickup_location");
   if (pickupEl) pickupEl.required = true;
   const destEl = document.getElementById("destination");
-  if (destEl) destEl.required = !isRoundTrip;
+  if (destEl) destEl.required = !isJaigarhRoundTrip;
 
   const wrap = document.getElementById("return_at_wrap");
   if (wrap) wrap.style.display = hasReturn ? "block" : "none";
@@ -527,7 +533,7 @@ function toggleReturn() {
   if (heading) {
     heading.textContent = isDiffDate
       ? "Return Journey Details (Different Date · Pickup & Drop)"
-      : "Round Trip Return Time (Same Date · Ratnagiri)";
+      : (IS_JAIGARH_SITE ? "Round Trip Return Time (Same Date · Ratnagiri)" : "Round Trip Return Time (Same Date)");
   }
   const rdateWrap = document.getElementById("return_date_wrap");
   const sameNote = document.getElementById("return_same_date_note");
