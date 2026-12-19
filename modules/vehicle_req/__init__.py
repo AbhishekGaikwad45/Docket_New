@@ -25,6 +25,10 @@ APP = AppDef(
                             "help": "Allow submitting backdated requests for regularisation."},
         "notify_desk_on_submit": {"label": "Notify Admin team when submitted", "type": "bool", "default": False,
                                   "help": "Gives the desk early heads-up before approval completes."},
+        "allow_official": {"label": "Show Official request type in form", "type": "checkbox", "default": True,
+                           "help": "Display Official option under Request Type for this site."},
+        "allow_personal": {"label": "Show Personal request type in form", "type": "checkbox", "default": True,
+                           "help": "Display Personal option under Request Type for this site."},
     },
     conditions={
         "needs_vehicle": "Vehicle requested",
