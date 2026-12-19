@@ -173,26 +173,26 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     assert "DS-2026-001" in t_html
     assert "Rohan Desai" in t_html  # Admin Head from shared Guest Requisition org chart
 
-    # 4. Personal request ALSO keeps the org chart hierarchy (never skipped) & enforces declaration
+    # 4. Personal request skips org chart approval (goes directly to Admin Desk) & enforces declaration
     bad_pers = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
-        days_ahead=6, request_type="Personal", return_required="1",
-        return_at=(datetime.now() + timedelta(days=6)).strftime("%Y-%m-%dT18:00"),
+        days_ahead=6, request_type="Personal", trip_kind="Round Trip",
+        return_time="18:00",
     ))
     assert bad_pers.status_code == 200
     assert "Personal Use Tariff Declaration" in bad_pers.get_data(as_text=True)
 
+    sent_emails.clear()
     ok_pers = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
-        days_ahead=6, request_type="Personal", return_required="1",
-        return_at=(datetime.now() + timedelta(days=6)).strftime("%Y-%m-%dT18:00"),
-        return_pickup_location="Ratnagiri Railway Station",
-        return_destination="JSW Jaigarh Port",
-        declaration_accepted="1",
+        days_ahead=6, request_type="Personal", trip_kind="Round Trip",
+        return_time="18:00", declaration_accepted="1",
     ), follow_redirects=False)
     assert ok_pers.status_code == 302
     vr_pers = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
     assert vr_pers.personal_charge == 1400
     assert vr_pers.cost_account == "Employee Account"
-    assert vr_pers.status == "pending"  # waits on org chart hierarchy, NOT skipped!
+    assert vr_pers.destination == "Ratnagiri"
+    assert vr_pers.status == "approved"  # goes directly to Admin Desk, skipping approval org chart
+    assert any("waiting for allocation in Admin Desk" in m["subject"] for m in sent_emails)
 
 
 def test_cross_module_person_and_vehicle_conflicts(app):
@@ -417,16 +417,18 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     c = app.test_client()
 
     form_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Cost Responsibility (Official Duty)" not in form_html
     assert '<select id="personal_trip_kind"' not in form_html
     assert 'id="personal_tariff_display"' in form_html
     assert "Single Trip (Pickup or Drop only) - Rs. 700/-" in form_html
     assert 'name="trip_kind"' in form_html
-    assert "Round Trip (Same Date)" in form_html
-    assert "Return (Different Date)" in form_html
+    assert "Round Trip (Ratnagiri · Same Date)" in form_html
+    assert "Return (Different Date · Pickup &amp; Drop)" in form_html
     assert 'name="return_date"' in form_html
     assert 'name="return_time"' in form_html
     assert 'name="return_pickup_location"' in form_html
     assert 'name="return_destination"' in form_html
+    assert 'syncReturnDropFromPickup' in form_html
     assert 'name="transit_details"' in form_html
     assert 'name="return_transit_details"' in form_html
     assert 'name="personal_for"' in form_html
@@ -458,36 +460,49 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert "Purpose of Travel" not in view_self
     assert "Personal · Self" in view_self
 
-    # Personal -> Round Trip (same date): requires return_time, pickup, destination (NO return_date needed), accepts optional transit_details
+    # Personal -> Round Trip (same date): pickup comes from master, drop is Ratnagiri, ignores custom destination/transit
     rt_payload = _vr_payload(
         days_ahead=4, request_type="Personal", personal_for="Self",
         trip_kind="Round Trip", return_time="18:30",
-        transit_details="Train 10111 Konkan Kanya Exp",
-        return_pickup_location="Ratnagiri Railway Station",
-        return_destination="JSW Jaigarh Port",
-        return_transit_details="Train 10112 Konkan Kanya Exp",
+        pickup_location="SS1 Gate (Jaigarh)", destination="Ignored",
+        transit_details="Ignored", return_transit_details="Ignored",
         declaration_accepted="1",
     )
     rt_payload.pop("purpose", None)
     assert as_user(c, "1007").post("/apps/vehicle_req/new", data=rt_payload, follow_redirects=False).status_code == 302
     vr_rt = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
     assert vr_rt.trip_kind == "Round Trip"
+    assert vr_rt.status == "approved"
+    assert vr_rt.pickup_location == "SS1 Gate (Jaigarh)"
+    assert vr_rt.destination == "Ratnagiri"
+    assert vr_rt.return_pickup_location == "Ratnagiri"
+    assert vr_rt.return_destination == "SS1 Gate (Jaigarh)"
+    assert vr_rt.transit_details is None
+    assert vr_rt.return_transit_details is None
     assert vr_rt.return_required is True
     assert vr_rt.return_at.date() == vr_rt.travel_date
     assert vr_rt.return_at.strftime("%H:%M") == "18:30"
-    assert vr_rt.transit_details == "Train 10111 Konkan Kanya Exp"
-    assert vr_rt.return_transit_details == "Train 10112 Konkan Kanya Exp"
     assert vr_rt.personal_charge == 1400
-    rt_view = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_rt.id}").get_data(as_text=True)
-    assert "Train 10111 Konkan Kanya Exp" in rt_view
-    assert "Train 10112 Konkan Kanya Exp" in rt_view
 
-    # Personal -> Family & Return (different date): rejects missing family details, missing return fields, or same-day return_date
+    # Personal cannot use Emergency override (<24h rejected)
+    urgent_dt = datetime.now() + timedelta(hours=2)
+    urgent_pers = _vr_payload(
+        request_type="Personal", personal_for="Self", trip_kind="Single Trip",
+        travel_date=urgent_dt.strftime("%Y-%m-%d"), reporting_time=urgent_dt.strftime("%H:%M"),
+        is_emergency="1", emergency_reason="Urgent", declaration_accepted="1",
+    )
+    urgent_pers.pop("purpose", None)
+    bad_urg = as_user(c, "1007").post("/apps/vehicle_req/new", data=urgent_pers)
+    assert bad_urg.status_code == 200
+    assert "emergency override is not available for Personal use" in bad_urg.get_data(as_text=True)
+
+    # Personal -> Family & Return (different date): requires family details, return fields, and keeps optional transit details
     same_date = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
     diff_date = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
     fam_missing = _vr_payload(
         days_ahead=5, request_type="Personal", personal_for="Family",
         trip_kind="Return", return_date=same_date, return_time="18:00",
+        transit_details="Train 10111 Konkan Kanya Exp",
         declaration_accepted="1",
     )
     fam_missing.pop("purpose", None)
@@ -497,9 +512,9 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert "Family member name is required" in bad_html
     assert "Family member contact number is required" in bad_html
     assert "Return Date must be a different future date" in bad_html
-    assert "Return Pickup Location and Return Destination are required" in bad_html
+    assert "Return Pickup Location and Return Drop Location are required" in bad_html
 
-    # Personal -> Family & Return succeeds with family details & different return_date/time/pickup/destination (Rs. 1400)
+    # Personal -> Family & Return succeeds with family details, return pickup/drop & transit details (Rs. 1400)
     fam_ok = dict(
         fam_missing,
         family_member_name="Asha More",
@@ -507,9 +522,11 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
         return_date=diff_date,
         return_pickup_location="Ratnagiri Railway Station",
         return_destination="JSW Jaigarh Port",
+        return_transit_details="Train 10112 Konkan Kanya Exp",
     )
     assert as_user(c, "1007").post("/apps/vehicle_req/new", data=fam_ok, follow_redirects=False).status_code == 302
     vr_fam = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_fam.status == "approved"
     assert vr_fam.personal_for == "Family"
     assert vr_fam.trip_kind == "Return"
     assert vr_fam.return_at.strftime("%Y-%m-%d") == diff_date
@@ -517,6 +534,8 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert vr_fam.family_contact_no == "9876543210"
     assert vr_fam.personal_trip_kind == "Return"
     assert vr_fam.personal_charge == 1400
+    assert vr_fam.transit_details == "Train 10111 Konkan Kanya Exp"
+    assert vr_fam.return_transit_details == "Train 10112 Konkan Kanya Exp"
     assert vr_fam.return_pickup_location == "Ratnagiri Railway Station"
     assert vr_fam.return_destination == "JSW Jaigarh Port"
 
@@ -524,7 +543,11 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert "Asha More" in view_fam
     assert "9876543210" in view_fam
     assert "Ratnagiri Railway Station" in view_fam
+    assert "Train 10111 Konkan Kanya Exp" in view_fam
+    assert "Train 10112 Konkan Kanya Exp" in view_fam
     assert "Purpose of Travel" not in view_fam
+    fam_ticket = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_fam.id}/ticket").get_data(as_text=True)
+    assert "Emergency requests are accommodated" not in fam_ticket
     ticket_fam = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_fam.id}/ticket").get_data(as_text=True)
     assert "Asha More" in ticket_fam
     assert "9876543210" in ticket_fam
@@ -560,62 +583,79 @@ def test_location_ticket_required_compulsory_for_official_and_personal(app, tmp_
     assert "Goa Mopa Airport (Goa)" in form_html
     assert '"ticket_required": true' in form_html or "ticket_required: true" in form_html
 
-    # Official request to Goa Mopa Airport WITHOUT ticket is rejected
-    bad_off = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+    # Official request to Goa Mopa Airport without choosing Yes/No is rejected
+    bad_off_unset = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=4, request_type="Official", destination="Goa Mopa Airport (Goa)",
     ))
-    assert bad_off.status_code == 200
-    assert "Ticket upload is compulsory" in bad_off.get_data(as_text=True)
+    assert bad_off_unset.status_code == 200
+    assert "Please select Yes or No for Travel Ticket." in bad_off_unset.get_data(as_text=True)
 
-    # Official request WITH uploaded ticket succeeds & file is downloadable
+    # Official request with has_ticket='1' (Yes) WITHOUT uploading ticket is rejected
+    bad_off_yes_no_file = as_user(c, "1007").post("/apps/vehicle_req/new", data={
+        **_vr_payload(days_ahead=4, request_type="Official", destination="Goa Mopa Airport (Goa)"),
+        "has_ticket": "1",
+    })
+    assert bad_off_yes_no_file.status_code == 200
+    assert "Please upload the travel ticket." in bad_off_yes_no_file.get_data(as_text=True)
+
+    # Official request with has_ticket='1' WITH uploaded ticket succeeds & file is downloadable
     ok_off = as_user(c, "1007").post("/apps/vehicle_req/new", data={
         **_vr_payload(days_ahead=4, request_type="Official", destination="Goa Mopa Airport (Goa)"),
+        "has_ticket": "1",
         "ticket_file": (io.BytesIO(b"%PDF-1.4 dummy ticket"), "flight_ticket.pdf"),
     }, content_type="multipart/form-data", follow_redirects=False)
     assert ok_off.status_code == 302
     vr_off = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_off.has_ticket is True
     assert vr_off.ticket_file and vr_off.ticket_file.endswith("flight_ticket.pdf")
     dl = as_user(c, "1007").get(f"/apps/vehicle_req/uploaded-tickets/{vr_off.ticket_file}")
     assert dl.status_code == 200
     assert b"%PDF-1.4 dummy ticket" in dl.data
     assert "flight_ticket.pdf" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_off.id}").get_data(as_text=True)
 
-    # Personal request (using ticket-required location in Return Pickup) WITHOUT ticket is rejected
+    # Personal request (using ticket-required location in Return Pickup) with has_ticket='1' without file is rejected
     bad_pers_data = _vr_payload(
         days_ahead=7, request_type="Personal", personal_for="Self",
-        trip_kind="Round Trip", return_time="19:00",
+        trip_kind="Return",
+        return_date=(datetime.now() + timedelta(days=9)).strftime("%Y-%m-%d"),
+        return_time="19:00",
         return_pickup_location="Goa Mopa Airport",
         return_destination="JSW Jaigarh Port",
         declaration_accepted="1",
+        has_ticket="1",
     )
     bad_pers_data.pop("purpose", None)
     bad_pers = as_user(c, "1007").post("/apps/vehicle_req/new", data=bad_pers_data)
     assert bad_pers.status_code == 200
-    assert "Ticket upload is compulsory" in bad_pers.get_data(as_text=True)
+    assert "Please upload the travel ticket." in bad_pers.get_data(as_text=True)
 
-    # Personal request WITH uploaded ticket succeeds
+    # Personal request with has_ticket='1' WITH uploaded ticket succeeds
     ok_pers_data = dict(bad_pers_data, ticket_file=(io.BytesIO(b"PNGDATA"), "boarding.png"))
     ok_pers = as_user(c, "1007").post(
         "/apps/vehicle_req/new", data=ok_pers_data, content_type="multipart/form-data", follow_redirects=False,
     )
     assert ok_pers.status_code == 302
     vr_pers = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_pers.has_ticket is True
     assert vr_pers.ticket_file and vr_pers.ticket_file.endswith("boarding.png")
 
-    # Selecting 'ticket_not_available' without reason is rejected; with reason succeeds without file
-    no_reason_data = dict(bad_pers_data, days_ahead=9, ticket_not_available="1", ticket_missing_reason="")
-    bad_no_reason = as_user(c, "1007").post("/apps/vehicle_req/new", data=no_reason_data)
-    assert bad_no_reason.status_code == 200
-    assert "Please enter a reason for not uploading the ticket." in bad_no_reason.get_data(as_text=True)
-
-    with_reason_data = dict(no_reason_data, ticket_missing_reason="Ticket will be booked at station counter")
-    ok_reason = as_user(c, "1007").post("/apps/vehicle_req/new", data=with_reason_data, follow_redirects=False)
-    assert ok_reason.status_code == 302
-    vr_reason = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
-    assert vr_reason.ticket_file is None
-    assert vr_reason.ticket_missing_reason == "Ticket will be booked at station counter"
-    assert "Ticket will be booked at station counter" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_reason.id}").get_data(as_text=True)
-    assert "Ticket will be booked at station counter" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_reason.id}/ticket").get_data(as_text=True)
+    # Selecting 'No' (has_ticket='0') succeeds without uploading a file or entering any reason
+    no_ticket_data = dict(
+        bad_pers_data,
+        days_ahead=10,
+        return_date=(datetime.now() + timedelta(days=12)).strftime("%Y-%m-%d"),
+        has_ticket="0",
+    )
+    ok_no_ticket = as_user(c, "1007").post("/apps/vehicle_req/new", data=no_ticket_data, follow_redirects=False)
+    assert ok_no_ticket.status_code == 302
+    vr_no_ticket = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_no_ticket.has_ticket is False
+    assert vr_no_ticket.ticket_file is None
+    assert vr_no_ticket.ticket_missing_reason is None
+    view_no = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_no_ticket.id}").get_data(as_text=True)
+    assert "Travel Ticket" in view_no and ">No<" in view_no
+    ticket_no = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_no_ticket.id}/ticket").get_data(as_text=True)
+    assert "Travel Ticket" in ticket_no and ">No<" in ticket_no
 
 
 def test_superadmin_site_wise_vehicle_request_types(app):
@@ -674,6 +714,7 @@ def test_superadmin_site_wise_vehicle_request_types(app):
     dhr_form = as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
     assert 'name="request_type" value="Personal"' in dhr_form
     assert 'name="request_type" value="Official"' not in dhr_form
+    assert 'id="official_notice_note" style="margin-bottom:12px;display:none"' in dhr_form
     bad_dhr_off = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=3, request_type="Official",
     ))

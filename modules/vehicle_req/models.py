@@ -93,6 +93,7 @@ class VehicleRequest(db.Model):
     return_transit_details = db.Column(db.String(255))
     ticket_file = db.Column(db.String(255))
     ticket_missing_reason = db.Column(db.String(255))
+    has_ticket = db.Column(db.Boolean)
     passenger_count = db.Column(db.Integer, default=1, nullable=False)
     passenger_names = db.Column(db.Text)
     is_emergency = db.Column(db.Boolean, default=False, nullable=False)
@@ -224,7 +225,9 @@ class VehicleRequest(db.Model):
         if self.return_required and self.return_transit_details:
             rows.append(("Return Transit Details", self.return_transit_details))
         if self.ticket_file:
-            rows.append(("Uploaded Ticket", "Attached"))
+            rows.append(("Travel Ticket", "Attached"))
+        elif self.has_ticket is False:
+            rows.append(("Travel Ticket", "No"))
         elif self.ticket_missing_reason:
             rows.append(("Ticket Not Uploaded Reason", self.ticket_missing_reason))
         rows.append(("Passengers", f"{self.passenger_count}" + (f" ({self.passenger_names})" if self.passenger_names else "")))
@@ -321,6 +324,7 @@ def ensure_vr_table_ready():
                     ("return_transit_details", "VARCHAR(255)"),
                     ("ticket_file", "VARCHAR(255)"),
                     ("ticket_missing_reason", "VARCHAR(255)"),
+                    ("has_ticket", "BOOLEAN"),
                 )
                 if col_name not in cols
             ]

@@ -70,7 +70,9 @@
       <tr><th>Return Transit Details</th><td colspan="3">{{ req.return_transit_details }}</td></tr>
       {% endif %}
       {% if req.ticket_file %}
-      <tr><th>Travel Ticket</th><td colspan="3">Attached ({{ req.ticket_file.split('_', 2)[-1] if '_' in req.ticket_file else req.ticket_file }})</td></tr>
+      <tr><th>Travel Ticket</th><td colspan="3">Yes — Attached ({{ req.ticket_file.split('_', 2)[-1] if '_' in req.ticket_file else req.ticket_file }})</td></tr>
+      {% elif req.has_ticket is false %}
+      <tr><th>Travel Ticket</th><td colspan="3">No</td></tr>
       {% elif req.ticket_missing_reason %}
       <tr><th>Ticket Not Uploaded</th><td colspan="3">{{ req.ticket_missing_reason }}</td></tr>
       {% endif %}
@@ -102,9 +104,11 @@
       Selected: <b>{{ req.personal_trip_kind }} (Rs. {{ req.personal_charge }}/-)</b> · Signed: {{ req.declaration_signed_name }} ({{ req.declaration_signed_date.strftime('%d %b %Y') if req.declaration_signed_date else '-' }})
     </div>
     {% endif %}
+    {% if req.request_type != 'Personal' %}
     <div class="note">
       Note: Vehicle requests should be submitted at least 24 hours in advance. Emergency requests are accommodated subject to vehicle availability and approval.
     </div>
+    {% endif %}
   </div>
 </body>
 </html>
