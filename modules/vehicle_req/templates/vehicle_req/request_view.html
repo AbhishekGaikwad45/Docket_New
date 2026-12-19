@@ -94,7 +94,9 @@
         <dt>Return Transit Details</dt><dd>{{ req.return_transit_details }}</dd>
       {% endif %}
       {% if req.ticket_file %}
-        <dt>Uploaded Ticket</dt><dd><a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">📄 {{ req.ticket_file.split('_', 2)[-1] if '_' in req.ticket_file else req.ticket_file }}</a></dd>
+        <dt>Travel Ticket</dt><dd>Yes — <a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">📄 {{ req.ticket_file.split('_', 2)[-1] if '_' in req.ticket_file else req.ticket_file }}</a></dd>
+      {% elif req.has_ticket is false %}
+        <dt>Travel Ticket</dt><dd>No</dd>
       {% elif req.ticket_missing_reason %}
         <dt>Ticket Not Uploaded</dt><dd>{{ req.ticket_missing_reason }}</dd>
       {% endif %}

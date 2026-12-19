@@ -16,7 +16,8 @@
     <div><b>Return:</b> {{ req.return_at.strftime('%d %b %Y %I:%M %p') if req.return_required and req.return_at else 'No' }}{% if req.return_required and (req.return_pickup_location or req.return_destination) %} ({{ req.return_pickup_location or '-' }} &rarr; {{ req.return_destination or '-' }}){% endif %}</div>
     {% if req.transit_details %}<div><b>Transit:</b> {{ req.transit_details }}</div>{% endif %}
     {% if req.return_required and req.return_transit_details %}<div><b>Return Transit:</b> {{ req.return_transit_details }}</div>{% endif %}
-    {% if req.ticket_file %}<div><b>Uploaded Ticket:</b> <a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">View Ticket</a></div>
+    {% if req.ticket_file %}<div><b>Travel Ticket:</b> Yes — <a href="{{ url_for('vehicle_req.download_uploaded_ticket', filename=req.ticket_file) }}" target="_blank">View Ticket</a></div>
+    {% elif req.has_ticket is false %}<div><b>Travel Ticket:</b> No</div>
     {% elif req.ticket_missing_reason %}<div><b>Ticket Reason:</b> {{ req.ticket_missing_reason }}</div>{% endif %}
   </div>
 </section>

@@ -640,12 +640,20 @@ def _form(req_id):
 
         return_required = trip_kind in ("Round Trip", "Return")
         if trip_kind == "Round Trip":
+            destination = "Ratnagiri"
+            transit_details = ""
+            return_pickup_location = "Ratnagiri"
+            return_destination = pickup_location
+            return_transit_details = ""
             return_at = (
                 datetime.combine(travel_date, return_time_val)
                 if (travel_date and return_time_val)
                 else (datetime.combine(travel_date, legacy_return_at.time()) if (travel_date and legacy_return_at) else None)
             )
         elif trip_kind == "Return":
+            return_pickup_location = (f.get("return_pickup_location") or "").strip()
+            return_destination = (f.get("return_destination") or "").strip()
+            return_transit_details = (f.get("return_transit_details") or "").strip()
             return_at = (
                 datetime.combine(return_date_val, return_time_val)
                 if (return_date_val and return_time_val)
@@ -653,14 +661,14 @@ def _form(req_id):
             )
         else:
             return_at = None
+            return_pickup_location = ""
+            return_destination = ""
+            return_transit_details = ""
 
-        return_pickup_location = (f.get("return_pickup_location") or "").strip() if return_required else ""
-        return_destination = (f.get("return_destination") or "").strip() if return_required else ""
-        return_transit_details = (f.get("return_transit_details") or "").strip() if return_required else ""
         passenger_count = f.get("passenger_count", type=int) or 1
         passenger_names = (f.get("passenger_names") or "").strip()
-        is_emergency = f.get("is_emergency") == "1"
-        emergency_reason = (f.get("emergency_reason") or "").strip()
+        is_emergency = False if req_type == "Personal" else (f.get("is_emergency") == "1")
+        emergency_reason = "" if req_type == "Personal" else (f.get("emergency_reason") or "").strip()
         cost_center = (f.get("cost_center") or "").strip()
         personal_for = (f.get("personal_for") or "Self").strip()
         family_member_name = (f.get("family_member_name") or "").strip()
@@ -685,36 +693,33 @@ def _form(req_id):
                 errors.append("Return Time is required for Round Trip.")
             elif travel_date and reporting_time and return_at <= datetime.combine(travel_date, reporting_time):
                 errors.append("Return Time must be after departure reporting time.")
-            if not return_pickup_location or not return_destination:
-                errors.append("Return Pickup Location and Return Destination are required for Round Trip.")
         elif trip_kind == "Return":
             if not return_at:
                 errors.append("Return Date and Return Time are required for Return.")
             elif travel_date and return_at.date() <= travel_date:
                 errors.append("Return Date must be a different future date after Date of Travel (use Round Trip for same-day return).")
             if not return_pickup_location or not return_destination:
-                errors.append("Return Pickup Location and Return Destination are required for Return.")
+                errors.append("Return Pickup Location and Return Drop Location are required for Return.")
 
         ticket_needed = _locations_require_ticket(
             locations, pickup_location, destination, return_pickup_location, return_destination
         )
-        ticket_not_available = f.get("ticket_not_available") == "1"
-        ticket_missing_reason = (f.get("ticket_missing_reason") or "").strip()
+        has_ticket_raw = (f.get("has_ticket") or "").strip()
         uploaded_ticket = request.files.get("ticket_file")
         existing_ticket = (f.get("ticket_file_existing") or (editing.ticket_file if editing else "") or "").strip()
         has_new_ticket = bool(uploaded_ticket and uploaded_ticket.filename)
         ticket_orig_name = ""
-        if has_new_ticket and not ticket_not_available:
-            ticket_orig_name = Path(uploaded_ticket.filename).name
-            ext = Path(ticket_orig_name).suffix.lower()
-            if ext not in ALLOWED_TICKET_EXTS:
-                errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
         if ticket_needed:
-            if ticket_not_available:
-                if not ticket_missing_reason:
-                    errors.append("Please enter a reason for not uploading the ticket.")
-            elif not has_new_ticket and not existing_ticket:
-                errors.append("Ticket upload is compulsory for the selected Pickup / Drop location (or select 'I do not have the ticket' and enter a reason).")
+            if has_ticket_raw not in ("1", "0"):
+                errors.append("Please select Yes or No for Travel Ticket.")
+            elif has_ticket_raw == "1":
+                if has_new_ticket:
+                    ticket_orig_name = Path(uploaded_ticket.filename).name
+                    ext = Path(ticket_orig_name).suffix.lower()
+                    if ext not in ALLOWED_TICKET_EXTS:
+                        errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
+                elif not existing_ticket:
+                    errors.append("Please upload the travel ticket.")
 
         if travel_date and reporting_time:
             travel_dt = datetime.combine(travel_date, reporting_time)
@@ -722,7 +727,12 @@ def _form(req_id):
             if not allow_backdated and travel_dt < now - timedelta(minutes=5):
                 errors.append("Date & Time of Travel cannot be in the past.")
             elif min_notice_hours > 0 and (travel_dt - now).total_seconds() < min_notice_hours * 3600:
-                if not is_emergency:
+                if req_type == "Personal":
+                    errors.append(
+                        f"Personal vehicle requests must be submitted at least {min_notice_hours} hours in advance "
+                        "(emergency override is not available for Personal use)."
+                    )
+                elif not is_emergency:
                     errors.append(
                         f"Vehicle requests should be submitted at least {min_notice_hours} hours in advance. "
                         "Tick 'Emergency Request' and provide a reason for urgent travel."
@@ -787,21 +797,26 @@ def _form(req_id):
         rec.return_destination = return_destination if return_required else None
         rec.return_transit_details = (return_transit_details or None) if return_required else None
         if not ticket_needed:
+            rec.has_ticket = None
             rec.ticket_file = None
             rec.ticket_missing_reason = None
-        elif ticket_not_available:
+        elif has_ticket_raw == "0":
+            rec.has_ticket = False
             rec.ticket_file = None
-            rec.ticket_missing_reason = ticket_missing_reason
+            rec.ticket_missing_reason = None
         elif has_new_ticket:
             safe_name = secure_filename(ticket_orig_name) or "ticket.pdf"
             unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
             uploaded_ticket.save(_vr_ticket_upload_dir() / unique_name)
+            rec.has_ticket = True
             rec.ticket_file = unique_name
             rec.ticket_missing_reason = None
         elif existing_ticket:
+            rec.has_ticket = True
             rec.ticket_file = Path(existing_ticket).name
             rec.ticket_missing_reason = None
         else:
+            rec.has_ticket = False
             rec.ticket_file = None
             rec.ticket_missing_reason = None
         rec.passenger_count = passenger_count
@@ -836,28 +851,36 @@ def _form(req_id):
         db.session.add(rec)
         db.session.flush()
 
-        try:
-            outcome = approvals.start(CODE, rec.id, g.user, rec.approval_context(), site_id=rec.site_id)
-        except approvals.ApprovalError as exc:
-            db.session.rollback()
-            flash(str(exc), "error")
-            return render_form()
-
-        log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
-                     f"{rec.request_type} · {rec.pickup_location} -> {rec.destination}")
-        if outcome == "approved":
+        if req_type == "Personal":
+            if editing:
+                approvals.cancel(CODE, rec.id)
             rec.status, rec.decided_at = "approved", datetime.now()
+            log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
+                         f"{rec.request_type} · {rec.pickup_location} -> {rec.destination} (sent directly to Admin Desk)")
             _notify_desk_allocation_needed(rec, title=f"{rec.req_no} approved - waiting for allocation in Admin Desk")
-        elif get_setting(CODE, "notify_desk_on_submit", site_id=rec.site_id):
-            desk_targets = _desk_recipients(rec.site_id)
-            if desk_targets:
-                notify(
-                    desk_targets, CODE, rec.id,
-                    title=f"Early heads-up: {rec.req_no} submitted",
-                    url=url_for("vehicle_req.request_view", req_id=rec.id),
-                    body=f"{rec.applicant.name} ({rec.request_type}) requested a vehicle for {rec.travel_date:%d %b %Y} ({rec.pickup_location} -> {rec.destination}).",
-                    include_link_in_email=False,
-                )
+        else:
+            try:
+                outcome = approvals.start(CODE, rec.id, g.user, rec.approval_context(), site_id=rec.site_id)
+            except approvals.ApprovalError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_form()
+
+            log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
+                         f"{rec.request_type} · {rec.pickup_location} -> {rec.destination}")
+            if outcome == "approved":
+                rec.status, rec.decided_at = "approved", datetime.now()
+                _notify_desk_allocation_needed(rec, title=f"{rec.req_no} approved - waiting for allocation in Admin Desk")
+            elif get_setting(CODE, "notify_desk_on_submit", site_id=rec.site_id):
+                desk_targets = _desk_recipients(rec.site_id)
+                if desk_targets:
+                    notify(
+                        desk_targets, CODE, rec.id,
+                        title=f"Early heads-up: {rec.req_no} submitted",
+                        url=url_for("vehicle_req.request_view", req_id=rec.id),
+                        body=f"{rec.applicant.name} ({rec.request_type}) requested a vehicle for {rec.travel_date:%d %b %Y} ({rec.pickup_location} -> {rec.destination}).",
+                        include_link_in_email=False,
+                    )
         db.session.commit()
         flash(f"Vehicle Requisition {rec.req_no} submitted.", "success")
         return redirect(url_for("vehicle_req.request_view", req_id=rec.id))
