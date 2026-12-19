@@ -722,3 +722,47 @@ def test_superadmin_site_wise_vehicle_request_types(app):
     assert "Official requests are not enabled for this site." in bad_dhr_off.get_data(as_text=True)
 
 
+def test_round_trip_ratnagiri_only_for_jaigarh(app):
+    """Round Trip destination is fixed to Ratnagiri only on Jaigarh; other sites use a blank normal dropdown."""
+    c = app.test_client()
+
+    # Jaigarh (5110) keeps Ratnagiri for Round Trip
+    jgd_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Round Trip (Ratnagiri · Same Date)" in jgd_html
+    assert 'id="round_trip_dest_wrap"' in jgd_html
+    assert "const IS_JAIGARH_SITE = true;" in jgd_html
+
+    # Dharamtar (5130) does NOT show Ratnagiri and keeps destination blank with normal dropdown
+    dhr_html = as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Round Trip (Same Date)" in dhr_html
+    assert "Round Trip (Ratnagiri" not in dhr_html
+    assert 'id="round_trip_dest_wrap"' not in dhr_html
+    assert "const IS_JAIGARH_SITE = false;" in dhr_html
+
+    # On Dharamtar, Round Trip with blank destination is rejected
+    bad_dhr = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=4, request_type="Official", trip_kind="Round Trip",
+        return_time="18:00", pickup_location="Dharamtar Plant", destination="",
+    ))
+    assert bad_dhr.status_code == 200
+    assert "Pickup Location and Destination are required." in bad_dhr.get_data(as_text=True)
+
+    # On Dharamtar, Round Trip with selected destination saves that destination and sets return pickup to it
+    ok_dhr = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=4, request_type="Official", trip_kind="Round Trip",
+        return_time="18:00", pickup_location="Dharamtar Plant", destination="Panvel Station",
+    ), follow_redirects=False)
+    assert ok_dhr.status_code == 302
+    vr_dhr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_dhr.trip_kind == "Round Trip"
+    assert vr_dhr.pickup_location == "Dharamtar Plant"
+    assert vr_dhr.destination == "Panvel Station"
+    assert vr_dhr.return_pickup_location == "Panvel Station"
+    assert vr_dhr.return_destination == "Dharamtar Plant"
+
+    # Copying/re-opening Dharamtar Round Trip keeps the selected destination in the dropdown input
+    copy_html = as_user(c, "DHR100").get(f"/apps/vehicle_req/new?copy={vr_dhr.id}").get_data(as_text=True)
+    assert 'value="Panvel Station"' in copy_html
+
+
+

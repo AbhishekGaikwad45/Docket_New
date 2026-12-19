@@ -564,8 +564,18 @@ def _allowed_request_types(site_id):
     return types
 
 
+def _is_jaigarh_site(site):
+    if not site:
+        return False
+    code = (site.code or "").strip()
+    name = (site.name or "").strip().lower()
+    return code == "5110" or "jaigarh" in name or "jaigad" in name or "jaudg" in name
+
+
 def _form(req_id):
     sid = g.get("site_id")
+    site = g.get("site") or (db.session.get(Site, sid) if sid else None)
+    is_jaigarh = _is_jaigarh_site(site)
     allowed_types = _allowed_request_types(sid)
     if not allowed_types:
         flash("No Vehicle Request types (Official or Personal) are enabled for this site.", "error")
@@ -605,7 +615,7 @@ def _form(req_id):
         req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
         chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
         min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-        allowed_types=allowed_types,
+        allowed_types=allowed_types, is_jaigarh=is_jaigarh,
     )
 
     if request.method == "POST":
@@ -640,9 +650,12 @@ def _form(req_id):
 
         return_required = trip_kind in ("Round Trip", "Return")
         if trip_kind == "Round Trip":
-            destination = "Ratnagiri"
+            if is_jaigarh:
+                destination = "Ratnagiri"
+                return_pickup_location = "Ratnagiri"
+            else:
+                return_pickup_location = destination
             transit_details = ""
-            return_pickup_location = "Ratnagiri"
             return_destination = pickup_location
             return_transit_details = ""
             return_at = (
