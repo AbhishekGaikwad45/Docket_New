@@ -555,8 +555,21 @@ def edit_request(req_id):
 bp.add_url_rule("/requests/<int:req_id>/edit", "edit_request", edit_request, methods=["GET", "POST"])
 
 
+def _allowed_request_types(site_id):
+    types = []
+    if get_setting(CODE, "allow_official", site_id=site_id):
+        types.append("Official")
+    if get_setting(CODE, "allow_personal", site_id=site_id):
+        types.append("Personal")
+    return types
+
+
 def _form(req_id):
     sid = g.get("site_id")
+    allowed_types = _allowed_request_types(sid)
+    if not allowed_types:
+        flash("No Vehicle Request types (Official or Personal) are enabled for this site.", "error")
+        return redirect(url_for("vehicle_req.my_requests"))
     editing = _get(req_id) if req_id else None
     if editing and editing.applicant_id != g.user.employee_id and not can(g.user, CODE, "admin"):
         abort(403)
@@ -574,7 +587,12 @@ def _form(req_id):
     purposes = _active_purposes(sid)
     allow_backdated = bool(get_setting(CODE, "allow_backdated", site_id=sid))
     min_notice_hours = int(get_setting(CODE, "min_notice_hours", site_id=sid) or 24)
-    route_chain = approvals.plan(CODE, g.user, {"needs_vehicle": True, "is_official": True, "is_personal": False}, site_id=sid)
+    default_type = allowed_types[0]
+    route_chain = approvals.plan(
+        CODE, g.user,
+        {"needs_vehicle": True, "is_official": default_type == "Official", "is_personal": default_type == "Personal"},
+        site_id=sid,
+    )
     active_gh_reqs = GuestRequest.query.filter(
         GuestRequest.applicant_id == g.user.employee_id,
         GuestRequest.need_vehicle.is_(True),
@@ -582,12 +600,21 @@ def _form(req_id):
     ).order_by(GuestRequest.id.desc()).all()
 
     form_data = editing or copy_of
+    render_form = lambda: render_template(
+        "vehicle_req/request_form.html",
+        req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+        chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
+        min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
+        allowed_types=allowed_types,
+    )
 
     if request.method == "POST":
         f = request.form
-        req_type = f.get("request_type", "Official").strip()
-        if req_type not in REQUEST_TYPES:
-            req_type = "Official"
+        req_type = (f.get("request_type") or "").strip() or default_type
+        type_error = None
+        if req_type not in REQUEST_TYPES or req_type not in allowed_types:
+            type_error = f"{req_type} requests are not enabled for this site."
+            req_type = default_type
         required_on = _parse_date(f.get("required_on")) or date.today()
         contact_no = (f.get("contact_no") or "").strip()
         purpose = (f.get("purpose") or "").strip()
@@ -643,6 +670,8 @@ def _form(req_id):
         declaration_signed_date = _parse_date(f.get("declaration_signed_date")) or date.today()
 
         errors = []
+        if type_error:
+            errors.append(type_error)
         if req_type != "Personal" and not purpose:
             errors.append("Purpose of Travel is required.")
         if not travel_date or not reporting_time:
@@ -733,12 +762,7 @@ def _form(req_id):
         if errors:
             for msg in errors:
                 flash(msg, "error")
-            return render_template(
-                "vehicle_req/request_form.html",
-                req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
-                chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
-                min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-            )
+            return render_form()
 
         rec = editing or VehicleRequest(applicant_id=g.user.employee_id, site_id=sid)
         if not rec.req_no:
@@ -817,12 +841,7 @@ def _form(req_id):
         except approvals.ApprovalError as exc:
             db.session.rollback()
             flash(str(exc), "error")
-            return render_template(
-                "vehicle_req/request_form.html",
-                req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
-                chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
-                min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-            )
+            return render_form()
 
         log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
                      f"{rec.request_type} · {rec.pickup_location} -> {rec.destination}")
@@ -843,12 +862,7 @@ def _form(req_id):
         flash(f"Vehicle Requisition {rec.req_no} submitted.", "success")
         return redirect(url_for("vehicle_req.request_view", req_id=rec.id))
 
-    return render_template(
-        "vehicle_req/request_form.html",
-        req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
-        chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
-        min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-    )
+    return render_form()
 
 
 @bp.get("/my-requests")

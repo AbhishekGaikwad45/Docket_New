@@ -25,19 +25,26 @@
       <span class="badge b-arranged">{{ g.site.name if g.site else 'Port Location' }}</span>
     </div>
     {% set posted = request.method == 'POST' %}
-    {% set chosen_type = (request.form.get('request_type') if posted else none) or (req.request_type if req else 'Official') %}
+    {% set enabled_types = allowed_types|default(['Official', 'Personal']) %}
+    {% set default_type = enabled_types[0] if enabled_types else 'Official' %}
+    {% set raw_chosen = (request.form.get('request_type') if posted else none) or (req.request_type if req else default_type) %}
+    {% set chosen_type = raw_chosen if raw_chosen in enabled_types else default_type %}
     {% set chosen_pfor = (request.form.get('personal_for') if posted else none) or (req.personal_for if req and req.personal_for else 'Self') %}
     {% set fam_name = (request.form.get('family_member_name') if posted else none) or (req.family_member_name if req and req.family_member_name else '') %}
     {% set fam_phone = (request.form.get('family_contact_no') if posted else none) or (req.family_contact_no if req and req.family_contact_no else '') %}
     <div class="row" style="gap:20px;margin-top:6px">
+      {% if 'Official' in enabled_types %}
       <label class="row" style="gap:6px;margin:0;cursor:pointer">
         <input type="radio" name="request_type" value="Official" {{ 'checked' if chosen_type == 'Official' }} onchange="toggleReqType()">
         <b>Official</b>
       </label>
+      {% endif %}
+      {% if 'Personal' in enabled_types %}
       <label class="row" style="gap:6px;margin:0;cursor:pointer">
         <input type="radio" name="request_type" value="Personal" {{ 'checked' if chosen_type == 'Personal' }} onchange="toggleReqType()">
         <b>Personal</b>
       </label>
+      {% endif %}
     </div>
 
     <div id="personal_for_wrap" style="display:{{ 'block' if chosen_type == 'Personal' else 'none' }};margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">

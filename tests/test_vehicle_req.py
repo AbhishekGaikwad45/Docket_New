@@ -618,3 +618,66 @@ def test_location_ticket_required_compulsory_for_official_and_personal(app, tmp_
     assert "Ticket will be booked at station counter" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_reason.id}/ticket").get_data(as_text=True)
 
 
+def test_superadmin_site_wise_vehicle_request_types(app):
+    """Admin can enable Official / Personal per site under Vehicle Req Settings tab, reflected in that site's UI."""
+    site_jgd = Site.query.filter_by(code="5110").one()
+    site_dhr = Site.query.filter_by(code="5130").one()
+    c = app.test_client()
+
+    # Sites page stays clean (Request Types live under Vehicle Req Settings tab)
+    sites_html = as_user(c, "admin").get("/admin/sites").get_data(as_text=True)
+    assert 'name="vr_request_types"' not in sites_html
+
+    # Settings tab shows Official & Personal checkboxes
+    c_admin = as_user(c, "admin")
+    assert c_admin.post(f"/switch-site/{site_jgd.id}").status_code == 302
+    settings_html = c_admin.get("/admin/apps/vehicle_req?tab=settings").get_data(as_text=True)
+    assert 'name="allow_official"' in settings_html
+    assert 'name="allow_personal"' in settings_html
+
+    # Cannot disable both Official and Personal
+    res_none = c_admin.post("/admin/apps/vehicle_req?tab=settings", data={
+        "enabled": "1",
+        "request_prefix": "VR",
+        "min_notice_hours": "24",
+    }, follow_redirects=True)
+    assert "Select at least one Request Type" in res_none.get_data(as_text=True)
+
+    # Jaigarh (5110): enable Official only
+    assert c_admin.post("/admin/apps/vehicle_req?tab=settings", data={
+        "enabled": "1",
+        "request_prefix": "VR",
+        "min_notice_hours": "24",
+        "allow_official": "1",
+    }).status_code == 302
+
+    # Dharamtar (5130): enable Personal only
+    assert c_admin.post(f"/switch-site/{site_dhr.id}").status_code == 302
+    assert c_admin.post("/admin/apps/vehicle_req?tab=settings", data={
+        "enabled": "1",
+        "request_prefix": "VR",
+        "min_notice_hours": "24",
+        "allow_personal": "1",
+    }).status_code == 302
+
+    # Jaigarh user (1007) sees ONLY Official radio and cannot submit Personal
+    jgd_form = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert 'name="request_type" value="Official"' in jgd_form
+    assert 'name="request_type" value="Personal"' not in jgd_form
+    bad_jgd_pers = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=3, request_type="Personal", declaration_accepted="1",
+    ))
+    assert bad_jgd_pers.status_code == 200
+    assert "Personal requests are not enabled for this site." in bad_jgd_pers.get_data(as_text=True)
+
+    # Dharamtar user (DHR100) sees ONLY Personal radio (auto-selected) and cannot submit Official
+    dhr_form = as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert 'name="request_type" value="Personal"' in dhr_form
+    assert 'name="request_type" value="Official"' not in dhr_form
+    bad_dhr_off = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=3, request_type="Official",
+    ))
+    assert bad_dhr_off.status_code == 200
+    assert "Official requests are not enabled for this site." in bad_dhr_off.get_data(as_text=True)
+
+

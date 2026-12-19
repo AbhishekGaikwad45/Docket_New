@@ -848,6 +848,9 @@ def _save_chart(app):
 
 def _save_settings(app):
     curr_site_id = g.get("site_id")
+    if app.code == "vehicle_req" and request.form.get("allow_official") != "1" and request.form.get("allow_personal") != "1":
+        flash("Select at least one Request Type (Official or Personal).", "error")
+        return False
     for key, spec in app.all_settings.items():
         raw = request.form.get(key)
         if spec["type"] in ("bool", "checkbox"):
