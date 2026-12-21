@@ -44,10 +44,10 @@ def visible_apps(emp):
         site_live = is_app_enabled_for_site(app.code, sid)
         if app.is_visible is not None:
             has_access = bool(perms) or (app.code == "other_apps")
-            if has_access and app.is_visible(emp, sid) and site_live:
+            if has_access and app.is_visible(emp, sid) and (site_live or (app.code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and "admin" in perms)):
                 out.append(app)
             continue
-        if perms and site_live:
+        if perms and (site_live or (app.code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and "admin" in perms)):
             out.append(app)
     return out
 

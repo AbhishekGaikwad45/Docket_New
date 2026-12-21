@@ -1,0 +1,42 @@
+<div class="page-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('main.home') }}">Home</a> / Vehicle Gatepass{% if g.site %} · {{ g.site.name
+      }}{% endif %}</div>
+    <h1>{{ heading }}</h1>
+  </div>
+  {{ caller() if caller else '' }}
+</div>
+<nav class="tabs">
+  {% if can(current_user, 'vehicle_gatepass', 'admin') %}
+  <a href="{{ url_for('vehicle_gatepass.dashboard') }}" class="{{ 'on' if active == 'dashboard' }}">Dashboard</a>
+  {% endif %}
+  {% if can(current_user, 'vehicle_gatepass', 'use') or can(current_user, 'vehicle_gatepass', 'approver') or
+  can(current_user, 'vehicle_gatepass', 'admin') %}
+  <a href="{{ url_for('vehicle_gatepass.request_page') }}" class="{{ 'on' if active == 'request' }}">Request
+    Gatepass</a>
+  <a href="{{ url_for('vehicle_gatepass.my_requests') }}" class="{{ 'on' if active == 'mine' }}">
+    My Requests
+    {% set my_p_cnt = vgp_my_pending_count(current_user) if vgp_my_pending_count is defined else 0 %}
+    {% if my_p_cnt %}<span class="n vgp-my-pending-badge" title="{{ my_p_cnt }} pending request{{ '' if my_p_cnt == 1 else 's' }}">{{ my_p_cnt }}</span>{% endif %}
+  </a>
+  {% endif %}
+  {% if vgp_can_open_approvals(current_user) %}
+  <a href="{{ url_for('vehicle_gatepass.approvals_page') }}" class="{{ 'on' if active == 'approvals' }}">
+    Gatepass Approvals
+    {% set p_cnt = vgp_pending_count(current_user) if vgp_pending_count is defined else 0 %}
+    {% if p_cnt %}<span class="n">{{ p_cnt }}</span>{% endif %}
+  </a>
+  {% endif %}
+  {% if can(current_user, 'vehicle_gatepass', 'masters') or can(current_user, 'vehicle_gatepass', 'admin') %}
+  <a href="{{ url_for('vehicle_gatepass.masters_page') }}" class="{{ 'on' if active == 'masters' }}">Masters</a>
+  {% endif %}
+  {% if can(current_user, 'vehicle_gatepass', 'reports') or can(current_user, 'vehicle_gatepass', 'approver') or
+  can(current_user, 'vehicle_gatepass', 'security') or can(current_user, 'vehicle_gatepass', 'admin') %}
+  <a href="{{ url_for('vehicle_gatepass.reports') }}" class="{{ 'on' if active == 'reports' }}">Reports</a>
+  {% endif %}
+  {% if can(current_user, 'vehicle_gatepass', 'admin') %}
+  <a href="{{ url_for('admin.app_config', code='vehicle_gatepass') }}"
+    class="{{ 'on' if active == 'config' }}">Configuration</a>
+  {% endif %}
+</nav>
+

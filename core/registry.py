@@ -96,10 +96,10 @@ def is_app_enabled_for_site(app_code, site_id=None):
         site_row = db.session.get(AppSetting, (app_code, f"enabled__site_{sid}"))
         if site_row is not None:
             return bool(site_row.data)
-        if app_code == "vehicle_req":
+        if app_code in ("vehicle_req", "vehicle_gatepass"):
             site = db.session.get(Site, sid)
             return bool(site and site.code in ("5110", "5130"))
-    elif app_code == "vehicle_req":
+    elif app_code in ("vehicle_req", "vehicle_gatepass"):
         return False
     return bool(get_setting(app_code, "enabled", site_id=sid))
 

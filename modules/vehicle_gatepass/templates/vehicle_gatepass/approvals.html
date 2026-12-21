@@ -1,0 +1,289 @@
+{% extends "base.html" %}
+{% block title %}Gatepass Approvals · Vehicle Gatepass{% endblock %}
+{% block content %}
+{% set heading, active = "Gatepass Approvals", "approvals" %}{% include "vehicle_gatepass/_nav.html" %}
+
+<section class="card">
+  <div class="card-head" style="padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:14px">
+    <div class="row" style="gap:8px">
+      <h2 style="margin:0">{{ site_pass_title }} — Gatepass Approvals</h2>
+      <span class="badge">{{ rows|length }}</span>
+    </div>
+    {% if vgp_can_print_bulk(current_user) %}
+      <a class="btn btn-primary btn-sm" target="_blank" id="vgpPrintApprovedBtn"
+         href="{{ url_for('vehicle_gatepass.print_approved', type_id=selected_type_id or None) }}">
+        Print Approved
+      </a>
+    {% endif %}
+  </div>
+
+  <form method="get" class="row" style="gap:8px;margin-bottom:14px;align-items:center">
+    <input type="search" name="q" value="{{ q_text }}" placeholder="Search vehicle no, name, ID…" style="width:240px;height:34px">
+    <select name="type_id" style="width:220px;height:34px" onchange="this.form.submit()">
+      <option value="">All Gatepass Types</option>
+      {% for t in types %}
+        <option value="{{ t.id }}" {{ 'selected' if t.id == selected_type_id }}>{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <select name="status" style="width:150px;height:34px" onchange="this.form.submit()">
+      <option value="all" {{ 'selected' if status_filter == 'all' }}>All Status</option>
+      <option value="pending" {{ 'selected' if status_filter == 'pending' }}>Pending</option>
+      <option value="approved" {{ 'selected' if status_filter == 'approved' }}>Approved</option>
+      <option value="rejected" {{ 'selected' if status_filter == 'rejected' }}>Rejected</option>
+    </select>
+    <button type="submit" class="btn btn-primary btn-sm" style="height:34px">Filter</button>
+    {% if q_text or selected_type_id or (status_filter and status_filter != 'all') %}
+      <a class="btn btn-sm" style="height:34px" href="{{ url_for('vehicle_gatepass.approvals_page') }}">Reset</a>
+    {% endif %}
+  </form>
+
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          {% if vgp_can_print_bulk(current_user) %}
+            <th style="width:32px;vertical-align:middle"><input type="checkbox" id="vgpSelectAll" title="Select approved passes to print" style="width:auto;height:auto;vertical-align:middle"></th>
+          {% endif %}
+          <th>Gatepass Type</th>
+          <th>Vehicle Number</th>
+          <th>Requested By</th>
+          <th>Requested On</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          {% if vgp_can_print_bulk(current_user) %}
+            <td>
+              {% if r.status == 'approved' and vgp_can_print_req(current_user, r) %}
+                <input type="checkbox" class="vgp-print-chk" value="{{ r.id }}" style="width:auto;height:auto">
+              {% endif %}
+            </td>
+          {% endif %}
+          <td>
+            <b>{{ r.gatepass_type_name }}</b>
+            <div class="small muted mono"><a href="{{ url_for('vehicle_gatepass.request_view', req_id=r.id) }}">{{ r.req_no }}</a></div>
+          </td>
+          <td><b>{{ r.vehicle_no }}</b></td>
+          <td>
+            {{ r.applicant.name if r.applicant else r.applicant_id }}
+            <div class="small muted">{{ r.contact_name }} · {{ r.contact_phone }}</div>
+          </td>
+          <td class="small">{{ r.created_at.strftime('%B %d, %Y %H:%M') }}</td>
+          <td>
+            <span class="badge {{ r.status_badge }}">{{ r.status_label }}</span>
+            {% set cur_task = pending_tasks.get(r.id) if pending_tasks else None %}
+            {% if cur_task and r.status == 'pending' %}
+              <div class="small muted" style="margin-top:3px">At: <b>{{ cur_task.label }}</b></div>
+            {% endif %}
+          </td>
+          <td>
+            <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <button type="button" class="btn btn-sm"
+                      onclick="openVgpFilesModal({{ r.id }}, '{{ r.vehicle_no|e }}')">View Files</button>
+
+              {% if r.status == 'pending' and (approvable_ids is not defined or r.id in approvable_ids) and can_approve %}
+                <button type="button" class="btn btn-ok btn-sm"
+                        onclick="openApproveModal({{ r.id }}, '{{ r.vehicle_no|e }}', '{{ r.suggested_valid_till.strftime('%Y-%m-%d') }}')">
+                  Approve
+                </button>
+                <button type="button" class="btn btn-bad btn-sm"
+                        onclick="openRejectModal({{ r.id }}, '{{ r.vehicle_no|e }}')">
+                  Reject
+                </button>
+              {% elif r.status == 'approved' %}
+                <span style="color:var(--ok);font-weight:500;font-size:13px">
+                  Approved till {{ r.valid_till.strftime('%B %d, %Y') if r.valid_till else '-' }}
+                </span>
+                {% if vgp_can_print_req(current_user, r) %}
+                  <a class="btn btn-primary btn-sm" target="_blank" href="{{ url_for('vehicle_gatepass.sticker_single', req_id=r.id) }}">Print</a>
+                {% endif %}
+              {% elif r.status == 'rejected' %}
+                <span style="color:var(--bad);font-weight:500;font-size:13px" title="{{ r.rejection_comment or '' }}">
+                  Rejected{% if r.rejection_comment %}: {{ r.rejection_comment|truncate(45) }}{% endif %}
+                </span>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="{{ 7 if vgp_can_print_bulk(current_user) else 6 }}" class="empty">No gatepass requests match the selected filters.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Approve Modal (Valid Till date picker) -->
+<div id="vgpApproveBackdrop" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:1000;align-items:center;justify-content:center;padding:16px">
+  <div role="dialog" aria-modal="true" style="background:#fff;border-radius:10px;width:min(420px,94vw);box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e2e8f0">
+      <h3 id="vgpApproveTitle" style="margin:0;font-size:17px">Approve Gatepass</h3>
+      <button type="button" onclick="closeApproveModal()" style="background:none;border:0;font-size:22px;cursor:pointer;color:#64748b">&times;</button>
+    </div>
+    <form method="post" id="vgpApproveForm" style="padding:18px">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="field">
+        <label class="req" for="vgpValidTill">Valid Till Date</label>
+        <input type="date" name="valid_till" id="vgpValidTill" required>
+        <div class="help">Pre-filled from earliest uploaded document expiry (or default pass validity).</div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button type="button" class="btn" onclick="closeApproveModal()">Cancel</button>
+        <button type="submit" class="btn btn-ok">Confirm Approve</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject Modal (Mandatory Rejection Comment) -->
+<div id="vgpRejectBackdrop" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:1000;align-items:center;justify-content:center;padding:16px">
+  <div role="dialog" aria-modal="true" style="background:#fff;border-radius:10px;width:min(440px,94vw);box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e2e8f0">
+      <h3 id="vgpRejectTitle" style="margin:0;font-size:17px">Reject Gatepass</h3>
+      <button type="button" onclick="closeRejectModal()" style="background:none;border:0;font-size:22px;cursor:pointer;color:#64748b">&times;</button>
+    </div>
+    <form method="post" id="vgpRejectForm" style="padding:18px">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="field">
+        <label class="req" for="vgpRejectComment">Rejection Comment</label>
+        <textarea name="rejection_comment" id="vgpRejectComment" rows="3" placeholder="Enter reason for rejection (visible to requester)…" required></textarea>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:14px">
+        <button type="button" class="btn" onclick="closeRejectModal()">Cancel</button>
+        <button type="submit" class="btn btn-bad">Confirm Reject</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+function openApproveModal(reqId, vehicleNo, defaultDate) {
+    document.getElementById("vgpApproveTitle").textContent =
+        "Approve Gatepass · " + vehicleNo;
+
+    document.getElementById("vgpApproveForm").action =
+        "/apps/vehicle_gatepass/request/" + reqId + "/approve";
+
+    document.getElementById("vgpValidTill").value = defaultDate || "";
+    document.getElementById("vgpApproveBackdrop").style.display = "flex";
+}
+
+function closeApproveModal() {
+    document.getElementById("vgpApproveBackdrop").style.display = "none";
+}
+
+function openRejectModal(reqId, vehicleNo) {
+    document.getElementById("vgpRejectTitle").textContent =
+        "Reject Gatepass · " + vehicleNo;
+
+    document.getElementById("vgpRejectForm").action =
+        "/apps/vehicle_gatepass/request/" + reqId + "/reject";
+
+    document.getElementById("vgpRejectComment").value = "";
+    document.getElementById("vgpRejectBackdrop").style.display = "flex";
+}
+
+function closeRejectModal() {
+    document.getElementById("vgpRejectBackdrop").style.display = "none";
+}
+
+document.getElementById("vgpApproveBackdrop")?.addEventListener("click", function(e) {
+    if (e.target === this) closeApproveModal();
+});
+
+document.getElementById("vgpRejectBackdrop")?.addEventListener("click", function(e) {
+    if (e.target === this) closeRejectModal();
+});
+
+{% if vgp_can_print_bulk(current_user) %}
+
+// Print Approved functionality
+(function() {
+    const selectAll = document.getElementById("vgpSelectAll");
+    const printBtn = document.getElementById("vgpPrintApprovedBtn");
+
+    const baseHref = printBtn ? printBtn.getAttribute("href") : "";
+
+    // Update print URL based on selected checkboxes
+    function updatePrintHref() {
+        if (!printBtn) return;
+
+        const ids = Array.from(
+            document.querySelectorAll(".vgp-print-chk:checked")
+        ).map(c => c.value);
+
+        if (!ids.length) {
+            printBtn.href = baseHref;
+            return;
+        }
+
+        const url = new URL(baseHref, window.location.origin);
+
+        // Remove previous selected IDs
+        url.searchParams.delete("ids");
+
+        // Add only currently selected IDs
+        ids.forEach(id => {
+            url.searchParams.append("ids", id);
+        });
+
+        printBtn.href = url.pathname + url.search;
+    }
+
+    // Select All functionality
+    selectAll?.addEventListener("change", function() {
+        document.querySelectorAll(".vgp-print-chk").forEach(c => {
+            c.checked = selectAll.checked;
+        });
+
+        updatePrintHref();
+    });
+
+    // Individual checkbox selection
+    document.querySelectorAll(".vgp-print-chk").forEach(c => {
+        c.addEventListener("change", function() {
+
+            const checkboxes = Array.from(
+                document.querySelectorAll(".vgp-print-chk")
+            );
+
+            // Synchronize Select All checkbox
+            if (selectAll) {
+                selectAll.checked =
+                    checkboxes.length > 0 &&
+                    checkboxes.every(chk => chk.checked);
+            }
+
+            updatePrintHref();
+        });
+    });
+
+    // Validate before printing
+    printBtn?.addEventListener("click", function(e) {
+
+        const selectedIds = document.querySelectorAll(
+            ".vgp-print-chk:checked"
+        );
+
+        if (selectedIds.length === 0) {
+
+            // Stop opening the print page
+            e.preventDefault();
+
+            alert("Please select at least one gatepass to print.");
+
+            return false;
+        }
+
+        // Allow printing only selected gatepasses
+    });
+})();
+{% endif %}
+</script>
+
+
+{% include "vehicle_gatepass/_files_modal.html" %}
+{% endblock %}

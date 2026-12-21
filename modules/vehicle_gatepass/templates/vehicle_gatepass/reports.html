@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Reports · Vehicle Gatepass{% endblock %}
+{% block content %}
+{% set heading, active = "Vehicle Gatepass Register & Reports", "reports" %}{% include "vehicle_gatepass/_nav.html" %}
+
+<section class="card">
+  <div class="card-head" style="padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:14px">
+    <div class="row" style="gap:8px">
+      <h2 style="margin:0">Gatepass Register</h2>
+      <span class="badge">{{ rows|length }}</span>
+    </div>
+    <!-- {% if vgp_can_print_bulk(current_user) %}
+    <div class="row" style="gap:8px">
+      <a class="btn btn-sm" target="_blank"
+        href="{{ url_for('vehicle_gatepass.print_approved', type_id=selected_type_id or None) }}">Print Approved</a>
+    </div>
+    {% endif %} -->
+  </div>
+  <form method="get" class="row" style="gap:8px;margin-bottom:14px;align-items:center">
+    <select name="status" style="width:145px;height:34px">
+      <option value="all" {{ 'selected' if status_filter=='all' }}>All Status</option>
+      <option value="pending" {{ 'selected' if status_filter=='pending' }}>Pending</option>
+      <option value="approved" {{ 'selected' if status_filter=='approved' }}>Approved</option>
+      <option value="rejected" {{ 'selected' if status_filter=='rejected' }}>Rejected</option>
+    </select>
+    <select name="type_id" style="width:210px;height:34px">
+      <option value="">All Gatepass Types</option>
+      {% for t in types %}
+      <option value="{{ t.id }}" {{ 'selected' if t.id==selected_type_id }}>{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <input type="date" name="from_date" value="{{ from_date }}" style="width:145px;height:34px" title="From date">
+    <input type="date" name="to_date" value="{{ to_date }}" style="width:145px;height:34px" title="To date">
+    <button class="btn btn-primary btn-sm" style="height:34px">Apply</button>
+    <button class="btn btn-sm" style="height:34px" type="submit" name="export" value="csv">Export CSV</button>
+  </form>
+
+  <div class="tbl-wrap">
+    <table class="tbl compact">
+      <thead>
+        <tr>
+          <th>Req No</th>
+          <th>Gatepass Type</th>
+          <th>Vehicle Number</th>
+          <th>Contact</th>
+          <th>Requested By</th>
+          <th>Created On</th>
+          <th>Status</th>
+          <th>Valid Till &amp; Remaining Days</th>
+          <th>Rejection Comment</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        {% set rem = vgp_remaining_days(r.valid_till) if (r.status == 'approved' and r.valid_till and vgp_remaining_days is defined) else none %}
+        <tr>
+          <td class="mono"><a href="{{ url_for('vehicle_gatepass.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td>
+          <td>{{ r.gatepass_type_name }}</td>
+          <td><b>{{ r.vehicle_no }}</b></td>
+          <td class="small">{{ r.contact_name }}<div class="muted">{{ r.contact_phone }}</div>
+          </td>
+          <td class="small">{{ r.applicant.name if r.applicant else r.applicant_id }}</td>
+          <td class="small">{{ r.created_at.strftime('%d %b %Y %H:%M') }}</td>
+          <td><span class="badge {{ r.status_badge }}">{{ r.status_label }}</span></td>
+          <td class="small">
+            <div>{{ r.valid_till.strftime('%d %b %Y') if r.valid_till else '-' }}</div>
+            {% if rem %}
+              <div class="small muted">{{ rem.text }}</div>
+            {% endif %}
+          </td>
+          <td class="small">{{ r.rejection_comment or '-' }}</td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="9" class="empty">No records match these filters.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vehicle Gatepass Sticker · {{ site_pass_title }}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: {{ sticker_style.font|safe }};
+      background: #f1f5f9;
+      color: #000;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 20px;
+      padding: 12px 16px;
+      background: #fff;
+      border-radius: 10px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+      font-family: Roboto, "Segoe UI", Arial, sans-serif;
+    }
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 13px;
+    }
+    .btn-toggle[aria-pressed="true"] {
+      background: #1565c0;
+      border-color: #1565c0;
+      color: #fff;
+    }
+    .sticker {
+      cursor: pointer;
+      transition: outline 0.12s ease, transform 0.12s ease;
+    }
+    .sticker:hover {
+      outline: 2px dashed #64748b;
+      outline-offset: 4px;
+    }
+    .sticker.is-selected {
+      outline: 3px solid #1565c0;
+      outline-offset: 4px;
+    }
+    .sticker-popup {
+      position: fixed;
+      top: 92px;
+      right: 22px;
+      width: 270px;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+      padding: 14px 16px;
+      z-index: 1000;
+      font-family: Roboto, "Segoe UI", Arial, sans-serif;
+      display: none;
+    }
+    .sticker-popup.is-open {
+      display: block;
+    }
+    .sticker-popup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .sticker-popup-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sticker-popup-close {
+      border: none;
+      background: transparent;
+      font-size: 18px;
+      line-height: 1;
+      color: #64748b;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .sticker-popup-close:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .sticker-popup-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .sticker-popup-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+    }
+    .sticker-popup-size-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sticker-popup-range {
+      flex: 1;
+      accent-color: #1565c0;
+      cursor: pointer;
+    }
+    .sticker-popup-num {
+      width: 50px;
+      padding: 4px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: center;
+      color: #0f172a;
+    }
+    .sticker-popup-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .sticker-popup-actions .btn {
+      flex: 1;
+      justify-content: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #0f172a;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn-primary {
+      background: #1565c0;
+      border-color: #1565c0;
+      color: #fff;
+    }
+    .sheet {
+      display: grid;
+      grid-template-columns: repeat(2, max-content);
+      gap: 24px;
+      justify-content: center;
+      background: #fff;
+      padding: 28px;
+      border-radius: 10px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+      max-width: 980px;
+      margin: 0 auto;
+    }
+    .sheet.is-single {
+      grid-template-columns: max-content;
+    }
+    .sticker {
+      width: 350px;
+      height: 350px;
+      border-radius: 50%;
+      padding: 20px 18px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .sticker--circle  { border-radius: 50%; }
+    .sticker--rounded { border-radius: 20px; }
+    .sticker--square  { border-radius: 6px; }
+    .sticker--landscape {
+      width: 440px;
+      height: 235px;
+      border-radius: 14px;
+      flex-direction: row;
+      gap: 18px;
+      padding: 18px 22px;
+    }
+    .sticker--size-sm:not(.sticker--landscape) { width: 295px; height: 295px; }
+    .sticker--size-lg:not(.sticker--landscape) { width: 410px; height: 410px; }
+    .sticker--size-sm.sticker--landscape { width: 370px; height: 200px; }
+    .sticker--size-lg.sticker--landscape { width: 510px; height: 265px; }
+    .sticker--landscape .sticker-brand {
+      flex: 0 0 135px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .sticker--landscape .sticker-info {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .sticker--align-left .sticker-info {
+      align-items: flex-start;
+      text-align: left;
+    }
+    .sticker-logo-img {
+      max-width: 180px;
+      max-height: 82px;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto 4px;
+    }
+    .sticker-site {
+      font-size: 1.06em;
+      margin-bottom: 10px;
+      line-height: 1.25;
+    }
+    .sticker-line {
+      font-size: 1em;
+      line-height: 1.32;
+      word-break: break-word;
+      max-width: 310px;
+    }
+    @page {
+      size: A4 portrait;
+      margin: 8mm;
+    }
+    @media print {
+      body {
+        background: #fff;
+        padding: 0;
+        margin: 0;
+      }
+      .toolbar,
+      .sticker-popup,
+      .fit-warning {
+        display: none !important;
+      }
+      .sticker,
+      .sticker:hover,
+      .sticker.is-selected {
+        outline: none !important;
+        cursor: default;
+      }
+      .sheet {
+        box-shadow: none;
+        border-radius: 0;
+        max-width: none;
+        width: 100%;
+        padding: 4mm 2mm;
+        margin: 0;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        row-gap: 10mm;
+        column-gap: 8mm;
+        justify-items: center;
+        align-items: center;
+      }
+      .sheet + .sheet {
+        page-break-before: always;
+        break-before: page;
+      }
+      .sheet.is-single {
+        grid-template-columns: 1fr;
+      }
+      .sheet.is-dense {
+        padding: 2mm;
+        row-gap: 5mm;
+        column-gap: 6mm;
+      }
+      .sheet.is-per-6 {
+        height: 276mm;
+        padding: 3mm 2mm;
+        grid-template-rows: repeat(3, 1fr);
+        align-content: space-between;
+        align-items: center;
+      }
+      .sheet.is-dense .sticker--size-lg:not(.sticker--landscape) {
+        width: 84mm;
+        height: 84mm;
+      }
+      .sticker {
+        width: 84mm;
+        height: 84mm;
+        padding: 4.5mm 4mm;
+        overflow: hidden;
+      }
+      .sticker--size-sm:not(.sticker--landscape) { width: 74mm; height: 74mm; }
+      .sticker--size-lg:not(.sticker--landscape) { width: 90mm; height: 90mm; }
+      .sticker--landscape {
+        width: 90mm;
+        height: 54mm;
+        padding: 3.5mm 4.5mm;
+        gap: 3mm;
+      }
+      .sticker--size-sm.sticker--landscape { width: 82mm; height: 48mm; }
+      .sticker--size-lg.sticker--landscape { width: 92mm; height: 58mm; }
+      .sticker--landscape .sticker-brand { flex: 0 0 26mm; }
+      .sticker-logo-img {
+        max-width: 36mm;
+        max-height: 16mm;
+        margin-bottom: 1.5mm;
+      }
+      .sticker-site {
+        font-size: 0.95em;
+        margin-bottom: 2mm;
+        line-height: 1.18;
+      }
+      .sticker-line {
+        font-size: 0.85em;
+        line-height: 1.24;
+        max-width: 74mm;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button type="button" class="btn btn-primary" onclick="window.print()">Print Sticker{{ 's' if passes|length != 1 }}</button>
+    <a class="btn" href="javascript:window.close()">Close</a>
+    {% if passes %}
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#334155;font-weight:500">
+        <span>Per Page:</span>
+        <select id="perPageSelect" style="padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;font-weight:600;color:#0f172a">
+          <option value="2">2 (2×1)</option>
+          <option value="4">4 (2×2)</option>
+          <option value="6" {{ 'selected' if passes|length > 1 }}>6 (2×3)</option>
+          <option value="8">8 (2×4)</option>
+          <option value="custom">Custom</option>
+        </select>
+        <input type="number" id="perPageInput" min="1" max="12" step="1"
+               value="{{ 6 if passes|length > 1 else 1 }}"
+               style="width:48px;padding:5px 6px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;font-weight:600;text-align:center;color:#0f172a"
+               aria-label="Custom stickers per page">
+      </label>
+      <span style="font-size:13px;color:#64748b">Click any sticker to adjust its text size &amp; bold</span>
+    {% endif %}
+    <span id="sheetSummary" style="font-size:13px;color:#475569;margin-left:auto">{{ passes|length }} approved gatepass sticker{{ 's' if passes|length != 1 }} · {{ 6 if passes|length > 1 else 1 }} per A4 page</span>
+  </div>
+
+  <div id="pageFitWarning" class="fit-warning" role="alert" style="display:none;max-width:980px;margin:0 auto 16px;padding:10px 16px;border-radius:8px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-family:Roboto,'Segoe UI',Arial,sans-serif;font-size:13px;font-weight:500;"></div>
+
+  {% if not passes %}
+    <div class="sheet"><p>No approved gatepasses found to print.</p></div>
+  {% else %}
+    <div id="sheetsContainer">
+    {% for page_passes in passes|batch(6 if passes|length > 1 else 1) %}
+    <div class="sheet {{ 'is-single' if page_passes|length == 1 }} {{ 'is-dense is-per-6' if passes|length > 1 }}" style="{{ 'margin-top:20px;' if not loop.first }}">
+      {% for p in page_passes %}
+        {% set pstyle = (pass_styles.get(p.id) if pass_styles else None) or sticker_style %}
+        {% set shape = pstyle.get('layout_shape', 'circle') %}
+        {% set sz = pstyle.get('sticker_size', 'md') %}
+        {% set align = pstyle.get('text_align', 'center') %}
+        {% set bw = pstyle.get('border_width', 0) %}
+        <div class="sticker sticker--{{ shape }} sticker--size-{{ sz }} sticker--align-{{ align }}"
+             data-vehicle-no="{{ p.vehicle_no }}"
+             data-default-font-size="{{ pstyle.font_size }}"
+             data-default-font-bold="{{ '1' if pstyle.font_bold else '0' }}"
+             title="Click to adjust text size &amp; bold"
+             style="background:{{ p.sticker_color }};color:{{ p.sticker_text_color }};font-family:{{ pstyle.font }};font-size:{{ pstyle.font_size }}px;font-weight:{{ '700' if pstyle.font_bold else '400' }};{% if bw %}border:{{ bw }}px solid {{ pstyle.get('border_color', '#000000') }};{% endif %}">
+          <div class="sticker-brand">
+            <img class="sticker-logo-img" src="{{ url_for('static', filename='img/jsw_logo.png') }}" alt="JSW">
+            {% if pstyle.get('show_site', True) %}
+              <div class="sticker-site">{{ site_pass_title }}</div>
+            {% endif %}
+          </div>
+          <div class="sticker-info">
+            {% if pstyle.get('show_req_no') %}
+              <div class="sticker-line">Gatepass No: {{ p.req_no|upper }}</div>
+            {% endif %}
+            <div class="sticker-line">Vehicle Number : {{ p.vehicle_no }}</div>
+            {% if pstyle.get('show_email', True) and p.contact_email %}
+              <div class="sticker-line">Email : {{ p.contact_email }}</div>
+            {% endif %}
+            {% if pstyle.get('show_name', True) %}
+              <div class="sticker-line">Name: {{ p.contact_name }}</div>
+            {% endif %}
+            {% if pstyle.get('show_phone', True) %}
+              <div class="sticker-line">Phone: {{ p.contact_phone }}</div>
+            {% endif %}
+            {% if pstyle.get('show_valid_till', True) %}
+              <div class="sticker-line">Valid Till: {{ p.valid_till.strftime('%d-%m-%Y') if p.valid_till else '-' }}</div>
+            {% endif %}
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+    </div>
+  {% endif %}
+
+  <aside id="stickerPopup" class="sticker-popup" role="dialog" aria-label="Sticker text adjustment">
+    <div class="sticker-popup-head">
+      <div class="sticker-popup-title" id="popupVehicleTitle">Sticker Adjustment</div>
+      <button type="button" class="sticker-popup-close" id="popupCloseBtn" title="Close">&times;</button>
+    </div>
+    <div class="sticker-popup-row">
+      <div class="sticker-popup-label">
+        <span>Text Size</span>
+        <span id="popupSizeLabel">15px</span>
+      </div>
+      <div class="sticker-popup-size-controls">
+        <button type="button" class="btn btn-sm" id="popupDecBtn" title="Decrease text size">−</button>
+        <input type="range" class="sticker-popup-range" id="popupSizeRange" min="8" max="28" step="1" value="15" aria-label="Text size slider">
+        <button type="button" class="btn btn-sm" id="popupIncBtn" title="Increase text size">+</button>
+      </div>
+      <div class="sticker-popup-size-controls">
+        <input type="number" class="sticker-popup-num" id="popupSizeInput" min="8" max="28" step="1" value="15" aria-label="Text size in px">
+        <span style="font-size:12px;color:#64748b">px (8–28)</span>
+      </div>
+    </div>
+    <div class="sticker-popup-actions">
+      <button type="button" class="btn btn-sm btn-toggle" id="popupBoldBtn" aria-pressed="false">
+        <strong>B</strong> Bold
+      </button>
+      <button type="button" class="btn btn-sm" id="popupResetBtn">Reset</button>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      var stickers = Array.prototype.slice.call(document.querySelectorAll('.sticker'));
+      if (!stickers.length) return;
+
+      var popup = document.getElementById('stickerPopup');
+      var titleEl = document.getElementById('popupVehicleTitle');
+      var sizeLabelEl = document.getElementById('popupSizeLabel');
+      var rangeEl = document.getElementById('popupSizeRange');
+      var inputEl = document.getElementById('popupSizeInput');
+      var decBtn = document.getElementById('popupDecBtn');
+      var incBtn = document.getElementById('popupIncBtn');
+      var boldBtn = document.getElementById('popupBoldBtn');
+      var resetBtn = document.getElementById('popupResetBtn');
+      var closeBtn = document.getElementById('popupCloseBtn');
+      var sheetsContainer = document.getElementById('sheetsContainer');
+      var perPageSelect = document.getElementById('perPageSelect');
+      var perPageInput = document.getElementById('perPageInput');
+      var sheetSummary = document.getElementById('sheetSummary');
+      var fitWarning = document.getElementById('pageFitWarning');
+      var activeSticker = null;
+
+      function stickerPrintHeightMm(el, isDense) {
+        var isLand = el.classList.contains('sticker--landscape');
+        var isSm = el.classList.contains('sticker--size-sm');
+        var isLg = el.classList.contains('sticker--size-lg');
+        if (isLand) {
+          if (isSm) return 48;
+          if (isLg) return 58;
+          return 54;
+        }
+        if (isSm) return 74;
+        if (isLg && !isDense) return 90;
+        return 84;
+      }
+
+      function checkPageFit(perPage) {
+        if (!fitWarning) return;
+        var isDense = perPage >= 6;
+        var cols = perPage === 1 ? 1 : 2;
+        var rowGap = isDense ? 5 : 10;
+        var sheetPad = isDense ? 4 : 8;
+        var maxA4Height = 278;
+        var overflowHeight = 0;
+
+        for (var i = 0; i < stickers.length; i += perPage) {
+          var chunk = stickers.slice(i, i + perPage);
+          var rowHeights = [];
+          for (var r = 0; r < chunk.length; r += cols) {
+            var h1 = stickerPrintHeightMm(chunk[r], isDense);
+            var h2 = (cols === 2 && chunk[r + 1]) ? stickerPrintHeightMm(chunk[r + 1], isDense) : 0;
+            rowHeights.push(Math.max(h1, h2));
+          }
+          var totalH = sheetPad + rowHeights.reduce(function (a, b) { return a + b; }, 0) + Math.max(0, rowHeights.length - 1) * rowGap;
+          if (totalH > maxA4Height) {
+            overflowHeight = Math.max(overflowHeight, Math.round(totalH));
+          }
+        }
+
+        if (overflowHeight > 0) {
+          fitWarning.textContent =
+            perPage + ' stickers per page (~' + overflowHeight + 'mm tall) cannot fit on a single A4 page (max 281mm printable height) and will split onto an extra page when printing. Please select 6 or 4 per page.';
+          fitWarning.style.display = 'block';
+        } else {
+          fitWarning.style.display = 'none';
+        }
+      }
+
+      function clampPerPage(val) {
+        var n = parseInt(val, 10);
+        if (isNaN(n)) n = stickers.length > 1 ? 6 : 1;
+        return Math.max(1, Math.min(12, n));
+      }
+
+      function repaginate(val) {
+        if (!sheetsContainer) return;
+        var perPage = clampPerPage(val);
+        if (perPageInput) perPageInput.value = perPage;
+        if (perPageSelect) {
+          var preset = ['2', '4', '6', '8'].indexOf(String(perPage)) !== -1 ? String(perPage) : 'custom';
+          perPageSelect.value = preset;
+        }
+        sheetsContainer.innerHTML = '';
+        var pageCount = Math.ceil(stickers.length / perPage);
+        for (var i = 0; i < stickers.length; i += perPage) {
+          var chunk = stickers.slice(i, i + perPage);
+          var sheet = document.createElement('div');
+          sheet.className = 'sheet' + (chunk.length === 1 && perPage === 1 ? ' is-single' : '') + (perPage >= 6 ? ' is-dense' : '') + (perPage === 6 ? ' is-per-6' : '');
+          if (i > 0) sheet.style.marginTop = '20px';
+          chunk.forEach(function (st) { sheet.appendChild(st); });
+          sheetsContainer.appendChild(sheet);
+        }
+        if (sheetSummary) {
+          var sLabel = stickers.length === 1 ? 'sticker' : 'stickers';
+          var pLabel = pageCount === 1 ? 'page' : 'pages';
+          sheetSummary.textContent = stickers.length + ' approved gatepass ' + sLabel + ' · ' + perPage + ' per A4 page · ' + pageCount + ' ' + pLabel;
+        }
+        checkPageFit(perPage);
+      }
+
+      if (perPageSelect) {
+        perPageSelect.addEventListener('change', function () {
+          if (perPageSelect.value !== 'custom') {
+            repaginate(perPageSelect.value);
+          } else if (perPageInput) {
+            perPageInput.focus();
+            perPageInput.select();
+          }
+        });
+      }
+      if (perPageInput) {
+        perPageInput.addEventListener('input', function () {
+          if (perPageInput.value !== '') repaginate(perPageInput.value);
+        });
+        perPageInput.addEventListener('change', function () {
+          repaginate(perPageInput.value);
+        });
+      }
+      repaginate(perPageInput ? perPageInput.value : (stickers.length > 1 ? 6 : 1));
+
+      function clampSize(val) {
+        var n = parseInt(val, 10);
+        if (isNaN(n)) n = 15;
+        return Math.max(8, Math.min(28, n));
+      }
+
+      function currentSizeOf(el) {
+        return clampSize(el.style.fontSize || el.dataset.defaultFontSize || 15);
+      }
+
+      function isBoldOf(el) {
+        var w = el.style.fontWeight;
+        if (w) return w === '700' || w === 'bold' || parseInt(w, 10) >= 600;
+        return el.dataset.defaultFontBold === '1';
+      }
+
+      function syncPopupFromSticker(el) {
+        if (!el) return;
+        var sz = currentSizeOf(el);
+        var bold = isBoldOf(el);
+        var vno = el.dataset.vehicleNo || 'Sticker';
+        titleEl.textContent = 'Sticker: ' + vno;
+        sizeLabelEl.textContent = sz + 'px';
+        rangeEl.value = sz;
+        inputEl.value = sz;
+        boldBtn.setAttribute('aria-pressed', bold ? 'true' : 'false');
+      }
+
+      function openForSticker(el) {
+        stickers.forEach(function (s) { s.classList.remove('is-selected'); });
+        activeSticker = el;
+        activeSticker.classList.add('is-selected');
+        syncPopupFromSticker(activeSticker);
+        popup.classList.add('is-open');
+      }
+
+      function closePopup() {
+        if (activeSticker) activeSticker.classList.remove('is-selected');
+        activeSticker = null;
+        popup.classList.remove('is-open');
+      }
+
+      function applySize(val) {
+        if (!activeSticker) return;
+        var sz = clampSize(val);
+        activeSticker.style.fontSize = sz + 'px';
+        sizeLabelEl.textContent = sz + 'px';
+        rangeEl.value = sz;
+        inputEl.value = sz;
+      }
+
+      function applyBold(isBold) {
+        if (!activeSticker) return;
+        activeSticker.style.fontWeight = isBold ? '700' : '400';
+        boldBtn.setAttribute('aria-pressed', isBold ? 'true' : 'false');
+      }
+
+      stickers.forEach(function (s) {
+        s.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openForSticker(s);
+        });
+      });
+
+      rangeEl.addEventListener('input', function () { applySize(rangeEl.value); });
+      inputEl.addEventListener('input', function () {
+        if (inputEl.value !== '') applySize(inputEl.value);
+      });
+      inputEl.addEventListener('change', function () { applySize(inputEl.value); });
+      decBtn.addEventListener('click', function () { applySize(currentSizeOf(activeSticker) - 1); });
+      incBtn.addEventListener('click', function () { applySize(currentSizeOf(activeSticker) + 1); });
+      boldBtn.addEventListener('click', function () {
+        if (!activeSticker) return;
+        applyBold(boldBtn.getAttribute('aria-pressed') !== 'true');
+      });
+      resetBtn.addEventListener('click', function () {
+        if (!activeSticker) return;
+        applySize(activeSticker.dataset.defaultFontSize || 15);
+        applyBold(activeSticker.dataset.defaultFontBold === '1');
+      });
+      closeBtn.addEventListener('click', closePopup);
+
+      popup.addEventListener('click', function (e) { e.stopPropagation(); });
+      document.addEventListener('click', closePopup);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closePopup();
+      });
+    })();
+  </script>
+</body>
+</html>

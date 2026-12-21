@@ -79,6 +79,12 @@ def seed():
             db.session.add(AppGrant(site_id=site_jgd.id, app_code="vehicle_req", permission=perm, subject_type=kind, subject_value=value))
     if not AppGrant.query.filter_by(site_id=site_dhr.id, app_code="vehicle_req", permission="use", subject_type="all", subject_value="").first():
         db.session.add(AppGrant(site_id=site_dhr.id, app_code="vehicle_req", permission="use", subject_type="all", subject_value=""))
+    for perm, kind, value in [("use", "all", ""), ("approver", "employee", "1003"), ("security", "employee", "1002"),
+                              ("masters", "employee", "1004"), ("reports", "employee", "1003"), ("admin", "employee", "1003")]:
+        if not AppGrant.query.filter_by(site_id=site_jgd.id, app_code="vehicle_gatepass", permission=perm, subject_type=kind, subject_value=value).first():
+            db.session.add(AppGrant(site_id=site_jgd.id, app_code="vehicle_gatepass", permission=perm, subject_type=kind, subject_value=value))
+    if not AppGrant.query.filter_by(site_id=site_dhr.id, app_code="vehicle_gatepass", permission="use", subject_type="all", subject_value="").first():
+        db.session.add(AppGrant(site_id=site_dhr.id, app_code="vehicle_gatepass", permission="use", subject_type="all", subject_value=""))
     if not ApprovalNode.query.filter_by(app_code="guest_house").count():
         _build(CHART, site_id=site_jgd.id)
     from modules.guest_house.models import GuestHouse, Hotel, Room, Vehicle, VisitPurpose, ExpenseBorneBy, VISIT_TYPES, EXPENSES_BY

@@ -1,0 +1,544 @@
+{% extends "base.html" %}
+{% block title %}Admin Dashboard · Vehicle Gatepass{% endblock %}
+{% block content %}
+{% set heading, active = "Vehicle Gatepass Admin Dashboard", "dashboard" %}{% include "vehicle_gatepass/_nav.html" %}
+
+<style>
+  .vgp-chart-body {
+    padding: 4px 4px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+  }
+
+  .vgp-top-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 14px;
+    margin-bottom: 12px;
+  }
+
+  .vgp-top-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+    padding: 2px 4px;
+    border-radius: 4px;
+    transition: opacity 0.15s, background 0.15s;
+  }
+
+  .vgp-top-legend-item:hover {
+    background: var(--page);
+  }
+
+  .vgp-top-legend-item.muted-off {
+    opacity: 0.4;
+    text-decoration: line-through;
+  }
+
+  .vgp-legend-rect {
+    width: 24px;
+    height: 10px;
+    display: inline-block;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .vgp-pie-svg {
+    width: 100%;
+    max-width: 340px;
+    height: 300px;
+    overflow: visible;
+  }
+
+  .vgp-pie-slice {
+    cursor: pointer;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+    transform-origin: 170px 150px;
+  }
+
+  .vgp-pie-slice:hover,
+  .vgp-pie-slice.active {
+    transform: scale(1.045);
+  }
+
+  .vgp-graph-svg {
+    width: 100%;
+    height: auto;
+    max-height: 280px;
+    overflow: visible;
+  }
+
+  .vgp-bar-rect {
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+
+  .vgp-bar-rect:hover {
+    opacity: 0.85;
+  }
+
+  .vgp-tooltip {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    background: rgba(15, 23, 42, 0.94);
+    color: #fff;
+    padding: 7px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.45;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+    display: none;
+    white-space: nowrap;
+  }
+</style>
+
+<div class="grid g4">
+  <div class="stat accent">
+    <div class="k">Total requests{% if g.site %} · {{ g.site.code }}{% endif %}</div>
+    <div class="v">{{ stats.site_total }}</div>
+    <div class="s">{{ stats.active_types }} active type{{ 's' if stats.active_types != 1 }} · <a
+        href="{{ url_for('vehicle_gatepass.reports') }}">View report</a></div>
+  </div>
+  <div class="stat accent">
+    <div class="k">Approved gatepasses</div>
+    <div class="v">{{ stats.site_approved }}</div>
+    <div class="s">{{ stats.approval_rate }}% approval rate{% if vgp_can_print_bulk(current_user) %} · <a
+        target="_blank" href="{{ url_for('vehicle_gatepass.print_approved') }}">Print Stickers</a>{% endif %}</div>
+  </div>
+  <div class="stat accent">
+    <div class="k">Pending approvals</div>
+    <div class="v">{{ stats.site_pending }}</div>
+    <div class="s">{{ stats.expiring_soon }} expiring in 30d · <a
+        href="{{ url_for('vehicle_gatepass.approvals_page', status='pending') }}">Review queue</a></div>
+  </div>
+  <div class="stat accent">
+    <div class="k">Rejected / expired</div>
+    <div class="v">{{ stats.site_rejected + stats.expired_count }}</div>
+    <div class="s">{{ stats.site_rejected }} rejected · {{ stats.expired_count }} expired · <a
+        href="{{ url_for('vehicle_gatepass.reports', status='rejected') }}">View details</a></div>
+  </div>
+</div>
+
+<!-- Row 1: Donut Chart (Types) + Pie Chart (Status) -->
+<div class="grid g2" style="margin-top:16px;align-items:stretch">
+  <section class="card" style="display:flex;flex-direction:column">
+    <div class="card-head">
+      <h2>Gatepass Types Distribution</h2>
+      <a class="btn btn-sm" href="{{ url_for('vehicle_gatepass.masters_page') }}">Manage Types</a>
+    </div>
+    <div class="vgp-chart-body">
+      <div id="typePieLegend" class="vgp-top-legend"></div>
+      <svg id="typePieSvg" class="vgp-pie-svg" viewBox="0 0 340 300"
+        aria-label="Gatepass Types Distribution Donut Chart"></svg>
+    </div>
+  </section>
+
+  <section class="card" style="display:flex;flex-direction:column">
+    <div class="card-head">
+      <h2>Gatepass Status Distribution</h2>
+      <a class="btn btn-sm" href="{{ url_for('vehicle_gatepass.reports') }}">Open Reports</a>
+    </div>
+    <div class="vgp-chart-body">
+      <div id="statusPieLegend" class="vgp-top-legend"></div>
+      <svg id="statusPieSvg" class="vgp-pie-svg" viewBox="0 0 340 300"
+        aria-label="Gatepass Status Distribution Pie Chart"></svg>
+    </div>
+  </section>
+</div>
+
+<!-- Row 2: Monthly Applications Bar Chart + Upcoming Expiries Line Chart -->
+<div class="grid g2" style="margin-top:16px;align-items:stretch">
+  <section class="card" style="display:flex;flex-direction:column">
+    <div class="card-head">
+      <h2>Monthly Gatepass Applications</h2>
+      <a class="btn btn-sm" href="{{ url_for('vehicle_gatepass.reports', export='csv') }}">Export CSV</a>
+    </div>
+    <div class="vgp-chart-body">
+      <div class="vgp-top-legend">
+        <span class="vgp-top-legend-item" style="cursor:default">
+          <span class="vgp-legend-rect" style="background:#3f51b5"></span>
+          <span>Gatepass Applications</span>
+        </span>
+      </div>
+      <svg id="monthlyBarSvg" class="vgp-graph-svg" viewBox="0 0 540 265"
+        aria-label="Monthly Gatepass Applications Bar Chart"></svg>
+    </div>
+  </section>
+
+  <section class="card" style="display:flex;flex-direction:column">
+    <div class="card-head">
+      <h2>Upcoming Gatepass Expiries (Next 30 Days)</h2>
+      <a class="btn btn-sm" href="{{ url_for('vehicle_gatepass.reports', status='approved') }}">Approved Passes</a>
+    </div>
+    <div class="vgp-chart-body">
+      <div class="vgp-top-legend">
+        <span class="vgp-top-legend-item" style="cursor:default">
+          <span class="vgp-legend-rect" style="background:rgba(255,99,132,0.18);border:2px solid #ff6384"></span>
+          <span>Expiring Gatepasses</span>
+        </span>
+      </div>
+      <svg id="expiryLineSvg" class="vgp-graph-svg" viewBox="0 0 540 265"
+        aria-label="Upcoming Gatepass Expiries Line Chart"></svg>
+    </div>
+  </section>
+</div>
+
+<div id="vgpChartTooltip" class="vgp-tooltip"></div>
+
+<script>
+  const VGP_CHART_DATA = {{ chart_payload| tojson }};
+  const tooltipEl = document.getElementById("vgpChartTooltip");
+
+  function showTip(evt, html) {
+    tooltipEl.innerHTML = html;
+    tooltipEl.style.display = "block";
+    moveTip(evt);
+  }
+  function moveTip(evt) {
+    const pad = 12;
+    let x = evt.clientX + pad;
+    let y = evt.clientY - 40;
+    if (x + 230 > window.innerWidth) x = evt.clientX - 190;
+    if (y < 8) y = evt.clientY + 18;
+    tooltipEl.style.left = x + "px";
+    tooltipEl.style.top = y + "px";
+  }
+  function hideTip() {
+    tooltipEl.style.display = "none";
+  }
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  }
+
+  function polarToCartesian(cx, cy, r, angleDeg) {
+    const rad = (angleDeg - 90) * Math.PI / 180.0;
+    return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+  }
+
+  function slicePath(cx, cy, rOuter, rInner, startAngle, endAngle) {
+    const startOuter = polarToCartesian(cx, cy, rOuter, endAngle);
+    const endOuter = polarToCartesian(cx, cy, rOuter, startAngle);
+    const largeArc = endAngle - startAngle <= 180 ? "0" : "1";
+    if (rInner <= 0) {
+      return [
+        `M ${cx} ${cy}`,
+        `L ${endOuter.x.toFixed(2)} ${endOuter.y.toFixed(2)}`,
+        `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${startOuter.x.toFixed(2)} ${startOuter.y.toFixed(2)}`,
+        "Z"
+      ].join(" ");
+    }
+    const startInner = polarToCartesian(cx, cy, rInner, endAngle);
+    const endInner = polarToCartesian(cx, cy, rInner, startAngle);
+    return [
+      `M ${endOuter.x.toFixed(2)} ${endOuter.y.toFixed(2)}`,
+      `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${startOuter.x.toFixed(2)} ${startOuter.y.toFixed(2)}`,
+      `L ${startInner.x.toFixed(2)} ${startInner.y.toFixed(2)}`,
+      `A ${rInner} ${rInner} 0 ${largeArc} 0 ${endInner.x.toFixed(2)} ${endInner.y.toFixed(2)}`,
+      "Z"
+    ].join(" ");
+  }
+
+  function renderPieOrDonut({ svgId, legendId, items, isDonut, onSliceClick }) {
+    const svg = document.getElementById(svgId);
+    const legend = document.getElementById(legendId);
+    const hiddenSet = new Set();
+
+    function draw() {
+      svg.innerHTML = "";
+      legend.innerHTML = "";
+
+      const cx = 170, cy = 150, rOuter = 132, rInner = isDonut ? 68 : 0;
+      const visibleItems = items.filter((_, i) => !hiddenSet.has(i));
+      const total = visibleItems.reduce((s, d) => s + (d.value || 0), 0);
+
+      items.forEach((d, idx) => {
+        const item = document.createElement("span");
+        item.className = "vgp-top-legend-item" + (hiddenSet.has(idx) ? " muted-off" : "");
+        item.innerHTML = `<span class="vgp-legend-rect" style="background:${d.color}"></span><span>${d.label}</span>`;
+        item.title = `${d.label}: ${d.value} (click to toggle)`;
+        item.addEventListener("click", () => {
+          if (hiddenSet.has(idx)) hiddenSet.delete(idx);
+          else if (visibleItems.length > 1) hiddenSet.add(idx);
+          draw();
+        });
+        item.addEventListener("mouseenter", () => highlight(idx, true));
+        item.addEventListener("mouseleave", () => highlight(idx, false));
+        legend.appendChild(item);
+      });
+
+      if (total === 0) {
+        svg.appendChild(svgEl("circle", {
+          cx, cy, r: isDonut ? (rOuter + rInner) / 2 : rOuter,
+          fill: isDonut ? "none" : "#e2e8f0",
+          stroke: "#e2e8f0",
+          "stroke-width": isDonut ? (rOuter - rInner) : 0,
+        }));
+        const emptyTxt = svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "#64748b", "font-size": "13" });
+        emptyTxt.textContent = "No gatepass data yet";
+        svg.appendChild(emptyTxt);
+        return;
+      }
+
+      let angle = 0;
+      items.forEach((d, idx) => {
+        if (hiddenSet.has(idx) || !d.value) return;
+        const pct = d.value / total;
+        const sweep = pct * 360;
+        let node;
+        if (pct >= 0.9999) {
+          if (rInner > 0) {
+            const midR = (rOuter + rInner) / 2;
+            node = svgEl("circle", {
+              cx, cy, r: midR,
+              fill: "none",
+              stroke: d.color,
+              "stroke-width": rOuter - rInner,
+              class: "vgp-pie-slice",
+            });
+          } else {
+            node = svgEl("circle", { cx, cy, r: rOuter, fill: d.color, class: "vgp-pie-slice" });
+          }
+        } else {
+          node = svgEl("path", {
+            d: slicePath(cx, cy, rOuter, rInner, angle, angle + sweep),
+            fill: d.color,
+            stroke: "#ffffff",
+            "stroke-width": "2.5",
+            class: "vgp-pie-slice",
+          });
+        }
+        angle += sweep;
+        node.dataset.idx = idx;
+        const pctText = (pct * 100).toFixed(1).replace(/\.0$/, "") + "%";
+
+        node.addEventListener("mouseenter", (evt) => {
+          highlight(idx, true);
+          showTip(evt, `<b>${d.label}</b>: ${d.value} (${pctText})<br><span style="color:#94a3b8">Click slice to open report</span>`);
+        });
+        node.addEventListener("mousemove", moveTip);
+        node.addEventListener("mouseleave", () => {
+          highlight(idx, false);
+          hideTip();
+        });
+        node.addEventListener("click", () => onSliceClick(d));
+        svg.appendChild(node);
+      });
+
+      if (isDonut) {
+        svg.appendChild(svgEl("circle", { cx, cy, r: rInner - 2, fill: "#ffffff" }));
+      }
+    }
+
+    function highlight(idx, active) {
+      svg.querySelectorAll(".vgp-pie-slice").forEach(el => {
+        el.classList.toggle("active", active && Number(el.dataset.idx) === idx);
+        el.style.opacity = active && Number(el.dataset.idx) !== idx ? "0.55" : "1";
+      });
+    }
+
+    draw();
+  }
+
+  // 1. Gatepass Types Distribution (Donut Chart)
+  const typeItems = (VGP_CHART_DATA.types || []).map(t => ({
+    id: t.id,
+    label: t.name,
+    value: t.total,
+    color: t.chart_color,
+  }));
+  renderPieOrDonut({
+    svgId: "typePieSvg",
+    legendId: "typePieLegend",
+    items: typeItems,
+    isDonut: true,
+    onSliceClick: (d) => {
+      window.location.href = `${VGP_CHART_DATA.reports_url}?type_id=${d.id}`;
+    },
+  });
+
+  // 2. Gatepass Status Distribution (Solid Pie Chart)
+  const statusItems = (VGP_CHART_DATA.status || []).map(s => ({
+    key: s.key,
+    label: s.label,
+    value: s.value,
+    color: s.color,
+  }));
+  renderPieOrDonut({
+    svgId: "statusPieSvg",
+    legendId: "statusPieLegend",
+    items: statusItems,
+    isDonut: false,
+    onSliceClick: (d) => {
+      const q = d.key === "expired" ? "approved" : d.key;
+      window.location.href = `${VGP_CHART_DATA.reports_url}?status=${encodeURIComponent(q)}`;
+    },
+  });
+
+  // 3. Monthly Gatepass Applications (Vertical Bar Chart with YYYY-MM labels)
+  function renderMonthlyBarChart() {
+    const svg = document.getElementById("monthlyBarSvg");
+    svg.innerHTML = "";
+    const items = VGP_CHART_DATA.monthly || [];
+    const W = 540, H = 265, padL = 54, padR = 16, padT = 14, padB = 52;
+    const chartW = W - padL - padR;
+    const chartH = H - padT - padB;
+
+    const yTitle = svgEl("text", {
+      x: 16, y: padT + chartH / 2,
+      transform: `rotate(-90 16 ${padT + chartH / 2})`,
+      "text-anchor": "middle", fill: "#64748b", "font-size": "12"
+    });
+    yTitle.textContent = "Number of Applications";
+    svg.appendChild(yTitle);
+
+    const rawMax = Math.max(2, ...items.map(d => d.total || 0));
+    const stepTick = Math.max(1, Math.ceil(rawMax / 5));
+    const maxVal = stepTick * 5;
+
+    for (let i = 0; i <= 5; i++) {
+      const val = stepTick * i;
+      const y = padT + chartH - (chartH * val / maxVal);
+      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "#e2e8f0" }));
+      const lbl = svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "#64748b", "font-size": "11" });
+      lbl.textContent = val;
+      svg.appendChild(lbl);
+    }
+
+    const colW = chartW / Math.max(1, items.length);
+    const barW = Math.min(30, Math.max(14, colW * 0.65));
+
+    items.forEach((d, idx) => {
+      const cx = padL + colW * idx + colW / 2;
+      svg.appendChild(svgEl("line", { x1: cx, y1: padT, x2: cx, y2: padT + chartH, stroke: "#f1f5f9" }));
+
+      const h = (d.total / maxVal) * chartH;
+      const y = padT + chartH - h;
+      if (d.total > 0) {
+        const rect = svgEl("rect", {
+          x: cx - barW / 2,
+          y,
+          width: barW,
+          height: Math.max(3, h),
+          fill: "#3f51b5",
+          class: "vgp-bar-rect",
+        });
+        rect.addEventListener("mouseenter", (evt) => {
+          showTip(evt, `<b>${d.full_label} (${d.label})</b><br>Applications: <b>${d.total}</b> (Approved: ${d.approved}, Pending: ${d.pending}, Rejected: ${d.rejected})`);
+        });
+        rect.addEventListener("mousemove", moveTip);
+        rect.addEventListener("mouseleave", hideTip);
+        svg.appendChild(rect);
+      }
+
+      const xLbl = svgEl("text", {
+        x: cx,
+        y: padT + chartH + 14,
+        transform: `rotate(-35 ${cx} ${padT + chartH + 14})`,
+        "text-anchor": "end",
+        fill: "#64748b",
+        "font-size": "10.5",
+      });
+      xLbl.textContent = d.label;
+      svg.appendChild(xLbl);
+    });
+
+    svg.appendChild(svgEl("rect", { x: padL, y: padT, width: chartW, height: chartH, fill: "none", stroke: "#cbd5e1" }));
+  }
+
+  // 4. Upcoming Gatepass Expiries (Next 30 Days) Line Chart
+  function renderExpiryLineChart() {
+    const svg = document.getElementById("expiryLineSvg");
+    svg.innerHTML = "";
+    const items = VGP_CHART_DATA.expiries || [];
+    const W = 540, H = 265, padL = 54, padR = 20, padT = 14, padB = 52;
+    const chartW = W - padL - padR;
+    const chartH = H - padT - padB;
+
+    const yTitle = svgEl("text", {
+      x: 16, y: padT + chartH / 2,
+      transform: `rotate(-90 16 ${padT + chartH / 2})`,
+      "text-anchor": "middle", fill: "#64748b", "font-size": "12"
+    });
+    yTitle.textContent = "Number of Expiring Gatepasses";
+    svg.appendChild(yTitle);
+
+    const maxVal = Math.max(2, ...items.map(d => d.count || 0));
+    const ticks = 5;
+    for (let i = 0; i <= ticks; i++) {
+      const val = (maxVal * i) / ticks;
+      const y = padT + chartH - (chartH * i / ticks);
+      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "#e2e8f0" }));
+      const lbl = svgEl("text", { x: padL - 8, y: y + 4, "text-anchor": "end", fill: "#64748b", "font-size": "11" });
+      lbl.textContent = Number.isInteger(val) ? val : val.toFixed(1);
+      svg.appendChild(lbl);
+    }
+
+    svg.appendChild(svgEl("rect", { x: padL, y: padT, width: chartW, height: chartH, fill: "none", stroke: "#cbd5e1" }));
+
+    if (!items.length) {
+      const msg = svgEl("text", { x: padL + chartW / 2, y: padT + chartH / 2, "text-anchor": "middle", fill: "#64748b", "font-size": "13" });
+      msg.textContent = "No gatepasses expiring within the next 30 days.";
+      svg.appendChild(msg);
+      return;
+    }
+
+    const pts = items.map((d, idx) => {
+      const x = padL + (items.length === 1 ? chartW / 2 : (chartW * idx) / (items.length - 1));
+      const y = padT + chartH - ((d.count || 0) / maxVal) * chartH;
+      svg.appendChild(svgEl("line", { x1: x, y1: padT, x2: x, y2: padT + chartH, stroke: "#e2e8f0" }));
+      return { x, y, d };
+    });
+
+    if (pts.length > 1) {
+      const polyPts = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+      svg.appendChild(svgEl("polyline", {
+        fill: "none",
+        stroke: "#ff6384",
+        "stroke-width": "2.6",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        points: polyPts,
+      }));
+    }
+
+    pts.forEach(p => {
+      const xLbl = svgEl("text", { x: p.x, y: padT + chartH + 18, "text-anchor": "middle", fill: "#64748b", "font-size": "11" });
+      xLbl.textContent = p.d.date;
+      svg.appendChild(xLbl);
+
+      const dot = svgEl("circle", {
+        cx: p.x, cy: p.y, r: "4.5",
+        fill: "rgba(255,99,132,0.22)",
+        stroke: "#ff6384",
+        "stroke-width": "2",
+        style: "cursor:pointer",
+      });
+      dot.addEventListener("mouseenter", (evt) => {
+        dot.setAttribute("r", "6.5");
+        const vList = (p.d.vehicles || []).join(", ");
+        showTip(evt, `<b>Expiry Date: ${p.d.date}</b><br>Expiring: <b>${p.d.count}</b>${vList ? "<br>" + vList : ""}`);
+      });
+      dot.addEventListener("mousemove", moveTip);
+      dot.addEventListener("mouseleave", () => {
+        dot.setAttribute("r", "4.5");
+        hideTip();
+      });
+      svg.appendChild(dot);
+    });
+  }
+
+  renderMonthlyBarChart();
+  renderExpiryLineChart();
+</script>
+{% endblock %}

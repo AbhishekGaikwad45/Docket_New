@@ -1,0 +1,703 @@
+{% extends "base.html" %}
+{% block title %}Gatepass Types Master · Vehicle Gatepass{% endblock %}
+{% block content %}
+{% set heading, active = "Site Gatepass Types Master", "masters" %}{% include "vehicle_gatepass/_nav.html" %}
+
+<style>
+  .vgp-swatch {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid #cbd5e1;
+    cursor: pointer;
+    padding: 0;
+    display: inline-block;
+  }
+
+  .vgp-swatch:hover {
+    transform: scale(1.1);
+    border-color: #1e293b;
+  }
+
+  .vgp-preview-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .vgp-preview-circle {
+    width: 310px;
+    height: 310px;
+    max-width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    padding: 16px 14px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    overflow: hidden;
+    transition: all 0.2s ease;
+  }
+
+  .vgp-preview-circle.shape-circle {
+    border-radius: 50%;
+  }
+
+  .vgp-preview-circle.shape-rounded {
+    border-radius: 18px;
+  }
+
+  .vgp-preview-circle.shape-square {
+    border-radius: 6px;
+  }
+
+  .vgp-preview-circle.shape-landscape {
+    width: 380px;
+    height: 215px;
+    aspect-ratio: auto;
+    border-radius: 14px;
+    flex-direction: row;
+    gap: 16px;
+    padding: 16px 20px;
+  }
+
+  .vgp-preview-circle.shape-landscape .vgp-prev-brand {
+    flex: 0 0 120px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .vgp-preview-circle.shape-landscape .vgp-prev-details {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .vgp-preview-circle.size-sm:not(.shape-landscape) {
+    width: 265px;
+    height: 265px;
+  }
+
+  .vgp-preview-circle.size-lg:not(.shape-landscape) {
+    width: 345px;
+    height: 345px;
+  }
+
+  .vgp-preview-circle.size-sm.shape-landscape {
+    width: 330px;
+    height: 185px;
+  }
+
+  .vgp-preview-circle.size-lg.shape-landscape {
+    width: 420px;
+    height: 235px;
+  }
+
+  .vgp-preview-circle .prev-line {
+    line-height: 1.32;
+    word-break: break-word;
+    max-width: 280px;
+  }
+
+  .vgp-action-icons {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .vgp-icon-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .vgp-icon-btn svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+  }
+</style>
+
+<div class="stack">
+  <section class="card">
+    <div class="card-head" style="padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:14px">
+      <div>
+        <h2 style="margin:0">Configured Gatepass Types ({{ g.site.name if g.site else '' }})</h2>
+        <p class="help" style="margin:3px 0 0">All Gatepass Types, sticker colors, fonts, text sizes, validity days, and
+          PDF document fields are stored separately per site.</p>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" onclick="openAddGatepassType()">+ Add Gatepass Type</button>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl compact">
+        <thead>
+          <tr>
+            <th>Gatepass Type</th>
+            <th>Sticker &amp; Font</th>
+            <th>Validity</th>
+            <th>Documents</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in types %}
+          {% set tstyle = type_styles.get(t.id, sticker_style) %}
+          <tr class="{{ 'off' if not t.is_active }}">
+            <td>
+              <b>{{ t.name }}</b>
+              {% if t.code %}<span class="badge">{{ t.code }}</span>{% endif %}
+              {% if t.description %}<div class="small muted">{{ t.description }}</div>{% endif %}
+              {% set t_apps = type_approvers.get(t.id, []) if type_approvers else [] %}
+              {% if t_apps %}
+              <div class="small" style="margin-top:4px;color:#0369a1">
+                <b>Approver{% if t_apps|length != 1 %}s{% endif %}:</b> {{ t_apps|map(attribute='name')|join(', ') }}
+              </div>
+              {% endif %}
+            </td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px">
+                <span
+                  style="width:22px;height:22px;border-radius:50%;background:{{ t.sticker_color }};color:{{ t.sticker_text_color }};font-family:{{ tstyle.font }};font-weight:{{ '700' if tstyle.font_bold else '500' }};border:1px solid #cbd5e1;display:inline-grid;place-items:center;font-size:10px;flex-shrink:0">A</span>
+                <span class="small muted">{{ tstyle.font.split(',')[0].replace("'", "") }} · {{ tstyle.font_size }}px{{
+                  ' · Bold' if tstyle.font_bold }}</span>
+              </div>
+            </td>
+            <td class="small">{{ t.default_validity_days }}d</td>
+            <td class="small">
+              {% for d in t.doc_schema %}
+              <span class="badge" style="margin:1px">{{ d.label }}{{ '*' if d.required }}</span>
+              {% endfor %}
+            </td>
+            <td><span class="badge {{ 'b-approved' if t.is_active else 'b-rejected' }}">{{ 'Active' if t.is_active else
+                'Inactive' }}</span></td>
+            <td class="nowrap">
+              <div class="vgp-action-icons">
+                <button type="button" class="btn btn-sm vgp-icon-btn" title="Edit Gatepass Type"
+                  aria-label="Edit Gatepass Type" onclick='editGatepassType({{ type_dicts[t.id]|tojson }})'>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </button>
+                <form method="post" style="display:inline">
+                  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="toggle">
+                  <input type="hidden" name="type_id" value="{{ t.id }}">
+                  {% if t.is_active %}
+                  <button type="submit" class="btn btn-sm vgp-icon-btn" title="Disable Gatepass Type"
+                    aria-label="Disable Gatepass Type">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                      stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="m4.9 4.9 14.2 14.2" />
+                    </svg>
+                  </button>
+                  {% else %}
+                  <button type="submit" class="btn btn-sm vgp-icon-btn" title="Enable Gatepass Type"
+                    aria-label="Enable Gatepass Type" style="color:#15803d;border-color:#bbf7d0;background:#f0fdf4">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                      stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="m9 12 2 2 4-4" />
+                    </svg>
+                  </button>
+                  {% endif %}
+                </form>
+                <form method="post" style="display:inline"
+                  onsubmit="return confirm({{ ('Delete Gatepass Type ' ~ t.name ~ '?')|tojson }})">
+                  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+                  <input type="hidden" name="action" value="delete">
+                  <input type="hidden" name="type_id" value="{{ t.id }}">
+                  <button type="submit" class="btn btn-bad btn-sm vgp-icon-btn" title="Delete Gatepass Type"
+                    aria-label="Delete Gatepass Type">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                      stroke-linejoin="round" aria-hidden="true">
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                    </svg>
+                  </button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="6" class="empty">No gatepass types configured for this site yet. Click <b>+ Add Gatepass
+                Type</b> to create one.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if other_sites %}
+    <form method="post" class="row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);gap:8px">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="copy_from_site">
+      <label style="margin:0;font-size:12px">Copy Gatepass Types from:</label>
+      <select name="source_site_id" style="max-width:220px;height:32px;font-size:12.5px">
+        {% for s in other_sites %}
+        <option value="{{ s.id }}">{{ s.name }} ({{ s.code }})</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-sm">Copy to {{ g.site.code if g.site else 'this site' }}</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+
+<!-- Add / Edit Gatepass Type Modal -->
+<div id="vgpMasterModalBackdrop"
+  style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.52);z-index:1000;align-items:center;justify-content:center;padding:16px">
+  <div role="dialog" aria-modal="true" aria-labelledby="vgpMasterFormTitle"
+    style="background:#fff;border:1px solid var(--border-2);border-radius:12px;width:min(1040px,96vw);max-height:90vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgba(15,23,42,.24);overflow:hidden">
+    <div
+      style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--border);background:#f8fafc">
+      <h2 id="vgpMasterFormTitle" style="margin:0">Add Gatepass Type ({{ g.site.name if g.site else '' }})</h2>
+      <button type="button" onclick="closeMasterModal()" aria-label="Close"
+        style="background:none;border:0;font-size:22px;line-height:1;color:var(--muted);cursor:pointer;padding:2px 6px">&times;</button>
+    </div>
+    <form method="post" id="vgpMasterForm" onsubmit="return serializeDocsBeforeSubmit()"
+      style="display:flex;flex-direction:column;min-height:0;flex:1">
+      <div style="padding:18px 20px;overflow:auto;flex:1">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" id="vgpMasterAction" value="create">
+        <input type="hidden" name="type_id" id="vgpMasterTypeId" value="">
+        <input type="hidden" name="doc_schema_json" id="doc_schema_json" value="">
+
+        <div class="grid g2" style="align-items:start;gap:18px">
+          <div>
+
+            <div class="grid g2">
+              <div class="field">
+                <label class="req" for="gt_name">Gatepass Type Name</label>
+                <input type="text" name="name" id="gt_name" placeholder="e.g. CONTRACTOR - HIRED VEHICLE" required
+                  oninput="updateStickerPreview()">
+              </div>
+              <div class="field">
+                <label for="gt_code">Short Code</label>
+                <input type="text" name="code" id="gt_code" placeholder="e.g. CONT">
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="gt_desc">Description</label>
+              <input type="text" name="description" id="gt_desc" placeholder="Optional description">
+            </div>
+
+            <div class="grid g3">
+              <div class="field">
+                <label for="gt_color">Sticker Color</label>
+                <input type="color" name="sticker_color" id="gt_color" value="#ffff00" style="height:36px;padding:3px"
+                  oninput="updateStickerPreview()">
+                <div class="row" style="gap:5px;margin-top:6px">
+                  <button type="button" class="vgp-swatch" style="background:#ffff00" title="Yellow"
+                    onclick="pickStickerColor('#ffff00','#000000')"></button>
+                  <button type="button" class="vgp-swatch" style="background:#bae6fd" title="Sky Blue"
+                    onclick="pickStickerColor('#bae6fd','#0f172a')"></button>
+                  <button type="button" class="vgp-swatch" style="background:#bbf7d0" title="Mint Green"
+                    onclick="pickStickerColor('#bbf7d0','#064e3b')"></button>
+                  <button type="button" class="vgp-swatch" style="background:#fed7aa" title="Orange"
+                    onclick="pickStickerColor('#fed7aa','#431407')"></button>
+                  <button type="button" class="vgp-swatch" style="background:#fecaca" title="Coral"
+                    onclick="pickStickerColor('#fecaca','#7f1d1d')"></button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="gt_tcolor">Text Color</label>
+                <input type="color" name="sticker_text_color" id="gt_tcolor" value="#000000"
+                  style="height:36px;padding:3px" oninput="updateStickerPreview()">
+              </div>
+              <div class="field">
+                <label for="gt_days">Default Validity (Days)</label>
+                <input type="number" name="default_validity_days" id="gt_days" value="365" min="1" max="3650">
+              </div>
+            </div>
+
+            <!-- Per-Type Font & Adjustable Text Size Controls -->
+            <div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(0,0.95fr);gap:14px">
+              <div class="field" style="min-width:0">
+                <label for="gt_font">Sticker Font</label>
+                <select name="type_sticker_font" id="gt_font" onchange="updateStickerPreview()">
+                  {% for fval, flabel in font_choices %}
+                  <option value="{{ fval }}" {{ 'selected' if sticker_style.font==fval }}>{{ flabel }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="field" style="min-width:0">
+                <label for="gt_font_size">Sticker Text Size (<span id="gtFontSizeVal">{{ sticker_style.font_size
+                    }}</span>px)</label>
+                <div class="row" style="gap:8px;flex-wrap:nowrap;min-width:0">
+                  <input type="range" id="gt_font_size_range" min="10" max="24" value="{{ sticker_style.font_size }}"
+                    style="flex:1 1 auto;min-width:0;width:100%;height:auto;padding:0" oninput="syncFontSize(this.value)">
+                  <input type="number" name="type_sticker_font_size" id="gt_font_size" min="10" max="24"
+                    value="{{ sticker_style.font_size }}" style="width:58px;flex:0 0 58px;text-align:center" oninput="syncFontSize(this.value)">
+                </div>
+              </div>
+              <div class="field" style="min-width:0">
+                <label>Text Weight</label>
+                <label
+                  style="display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-weight:400;cursor:pointer;white-space:nowrap">
+                  <input type="checkbox" name="type_sticker_bold" id="gt_font_bold" value="1"
+                    style="width:auto;height:auto;flex-shrink:0" onchange="updateStickerPreview()">
+                  <span>Bold Sticker Text</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Customizable Sticker Layout Options -->
+            <input type="hidden" name="layout_fields_present" value="1">
+            <div
+              style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;margin-bottom:14px">
+              <div style="font-size:12.5px;font-weight:600;color:#1e293b;margin-bottom:8px">Sticker Layout &amp; Visible
+                Fields</div>
+              <div class="grid g4" style="gap:10px">
+                <div class="field" style="margin-bottom:0">
+                  <label for="gt_layout_shape">Sticker Shape</label>
+                  <select name="type_layout_shape" id="gt_layout_shape" onchange="updateStickerPreview()">
+                    <option value="circle" selected>Circle (Default)</option>
+                    <option value="rounded">Rounded Card</option>
+                    <option value="square">Square</option>
+                    <option value="landscape">Landscape Strip</option>
+                  </select>
+                </div>
+                <div class="field" style="margin-bottom:0">
+                  <label for="gt_sticker_size">Sticker Size</label>
+                  <select name="type_sticker_size" id="gt_sticker_size" onchange="updateStickerPreview()">
+                    <option value="sm">Small (Compact)</option>
+                    <option value="md" selected>Medium (Standard)</option>
+                    <option value="lg">Large</option>
+                  </select>
+                </div>
+                <div class="field" style="margin-bottom:0">
+                  <label for="gt_border_width">Border</label>
+                  <div class="row" style="gap:6px;flex-wrap:nowrap">
+                    <select name="type_border_width" id="gt_border_width" onchange="updateStickerPreview()"
+                      style="flex:1">
+                      <option value="0" selected>None</option>
+                      <option value="2">Thin (2px)</option>
+                      <option value="4">Medium (4px)</option>
+                      <option value="6">Thick (6px)</option>
+                    </select>
+                    <input type="color" name="type_border_color" id="gt_border_color" value="#000000"
+                      title="Border color" style="width:42px;height:36px;padding:2px" oninput="updateStickerPreview()">
+                  </div>
+                </div>
+                <div class="field" style="margin-bottom:0">
+                  <label for="gt_text_align">Text Alignment</label>
+                  <select name="type_text_align" id="gt_text_align" onchange="updateStickerPreview()">
+                    <option value="center" selected>Center</option>
+                    <option value="left">Left</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row" style="gap:14px;margin-top:10px;flex-wrap:wrap;font-size:12.5px">
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_site" id="gt_show_site" value="1" checked
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Site Name</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_email" id="gt_show_email" value="1" checked
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Email</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_name" id="gt_show_name" value="1" checked
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Contact Name</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_phone" id="gt_show_phone" value="1" checked
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Phone</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_valid_till" id="gt_show_valid_till" value="1" checked
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Valid Till</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:400;cursor:pointer">
+                  <input type="checkbox" name="type_show_req_no" id="gt_show_req_no" value="1"
+                    style="width:auto;height:auto" onchange="updateStickerPreview()">
+                  <span>Gatepass No</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="field" style="position:sticky;top:0">
+            <label>Live Sticker Preview</label>
+            <div class="vgp-preview-wrap">
+              <div id="vgpStickerPreview" class="vgp-preview-circle shape-circle size-md"
+                style="background:#ffff00;color:#000000;font-family:{{ sticker_style.font|safe }};font-size:{{ sticker_style.font_size }}px;">
+                <div class="vgp-prev-brand">
+                  <img src="{{ url_for('static', filename='img/jsw_logo.png') }}" alt="JSW"
+                    style="max-width:140px;max-height:66px;object-fit:contain;margin-bottom:4px">
+                  <div id="prevSiteTitle" style="font-size:1.06em;margin-bottom:6px;line-height:1.2">{{ g.site.name if
+                    g.site else '' }}</div>
+                </div>
+                <div class="vgp-prev-details">
+                  <div id="prevReqLine" class="prev-line" style="display:none">Gatepass No:
+                    {{ sample_req_no }}</div>
+                  <div class="prev-line">Vehicle Number: MH02CP0559</div>
+                  <div id="prevEmailLine" class="prev-line">Email: sample@jsw.in</div>
+                  <div id="prevNameLine" class="prev-line">Name: Sample Holder</div>
+                  <div id="prevPhoneLine" class="prev-line">Phone: 9876543210</div>
+                  <div id="prevValidLine" class="prev-line">Valid Till: 27-03-2027</div>
+                </div>
+              </div>
+              <div class="small muted" id="prevFontSummary" style="margin-top:8px"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:12px">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+            <label style="margin:0">Document Upload Fields (Add / Edit / Remove)</label>
+            <button type="button" class="btn btn-sm" onclick="addDocRow()">+ Add Document</button>
+          </div>
+          <div class="tbl-wrap">
+            <table class="tbl compact">
+              <thead>
+                <tr>
+                  <th>Document Label</th>
+                  <th style="text-align:center">Req</th>
+                  <th style="text-align:center">Expiry</th>
+                  <th style="text-align:center">Comment</th>
+                  <th style="width:42px"></th>
+                </tr>
+              </thead>
+              <tbody id="vgpDocRows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div
+        style="padding:12px 20px;border-top:1px solid var(--border);background:var(--page);display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn" onclick="closeMasterModal()">Cancel</button>
+        <button type="button" class="btn" id="vgpMasterReset" style="display:none" onclick="resetMasterForm()">Reset to
+          New</button>
+        <button type="submit" class="btn btn-primary" id="vgpMasterSubmit">Save Gatepass Type</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+  const defaultDocs = {{ default_docs| tojson }};
+  const defaultSiteFont = {{ sticker_style.font| tojson }};
+  const defaultSiteSize = {{ sticker_style.font_size| tojson }};
+
+  function syncFontSize(val) {
+    const num = Math.max(10, Math.min(24, parseInt(val, 10) || 15));
+    document.getElementById("gt_font_size").value = num;
+    document.getElementById("gt_font_size_range").value = num;
+    document.getElementById("gtFontSizeVal").textContent = num;
+    updateStickerPreview();
+  }
+
+  function pickStickerColor(bg, fg) {
+    document.getElementById("gt_color").value = bg;
+    document.getElementById("gt_tcolor").value = fg;
+    updateStickerPreview();
+  }
+
+  function updateStickerPreview() {
+    const prev = document.getElementById("vgpStickerPreview");
+    if (!prev) return;
+    const bg = document.getElementById("gt_color").value || "#ffff00";
+    const fg = document.getElementById("gt_tcolor").value || "#000000";
+    const fontVal = document.getElementById("gt_font").value || defaultSiteFont;
+    const sizeVal = parseInt(document.getElementById("gt_font_size").value, 10) || 15;
+    const isBold = document.getElementById("gt_font_bold").checked;
+
+    const shape = document.getElementById("gt_layout_shape")?.value || "circle";
+    const sz = document.getElementById("gt_sticker_size")?.value || "md";
+    const bw = parseInt(document.getElementById("gt_border_width")?.value, 10) || 0;
+    const bc = document.getElementById("gt_border_color")?.value || "#000000";
+    const align = document.getElementById("gt_text_align")?.value || "center";
+
+    prev.className = "vgp-preview-circle shape-" + shape + " size-" + sz;
+    prev.style.background = bg;
+    prev.style.color = fg;
+    prev.style.fontFamily = fontVal;
+    prev.style.fontSize = sizeVal + "px";
+    prev.style.fontWeight = isBold ? "700" : "400";
+    prev.style.border = bw > 0 ? (bw + "px solid " + bc) : "none";
+    prev.style.textAlign = align;
+    const detailsBox = prev.querySelector(".vgp-prev-details");
+    if (detailsBox) {
+      detailsBox.style.textAlign = align;
+      detailsBox.style.alignItems = align === "left" ? "flex-start" : "center";
+    }
+
+    document.getElementById("prevSiteTitle").style.display = document.getElementById("gt_show_site")?.checked ? "" : "none";
+    document.getElementById("prevEmailLine").style.display = document.getElementById("gt_show_email")?.checked ? "" : "none";
+    document.getElementById("prevNameLine").style.display = document.getElementById("gt_show_name")?.checked ? "" : "none";
+    document.getElementById("prevPhoneLine").style.display = document.getElementById("gt_show_phone")?.checked ? "" : "none";
+    document.getElementById("prevValidLine").style.display = document.getElementById("gt_show_valid_till")?.checked ? "" : "none";
+    document.getElementById("prevReqLine").style.display = document.getElementById("gt_show_req_no")?.checked ? "" : "none";
+
+    const fontName = fontVal.split(",")[0].replace(/'/g, "");
+    document.getElementById("prevFontSummary").textContent =
+      "Layout: " + shape.toUpperCase() + " (" + sz.toUpperCase() + ") · Font: " + fontName + " · " + sizeVal + "px" + (isBold ? " · Bold" : "");
+  }
+
+  function renderDocRows(docsList) {
+    const tbody = document.getElementById("vgpDocRows");
+    tbody.innerHTML = "";
+    (docsList || []).forEach(doc => addDocRow(doc));
+  }
+
+  function addDocRow(doc) {
+    const tbody = document.getElementById("vgpDocRows");
+    const d = doc || { key: "", label: "", required: false, has_expiry: false, has_comment: false };
+    const tr = document.createElement("tr");
+    tr.dataset.docKey = d.key || "";
+
+    tr.innerHTML = `
+    <td><input type="text" class="vgp-doc-label" placeholder="Document name (e.g. Fitness Certificate)" style="height:30px;font-size:12px" required></td>
+    <td style="text-align:center"><input type="checkbox" class="vgp-doc-req" style="width:auto;height:auto"></td>
+    <td style="text-align:center"><input type="checkbox" class="vgp-doc-exp" style="width:auto;height:auto"></td>
+    <td style="text-align:center"><input type="checkbox" class="vgp-doc-com" style="width:auto;height:auto"></td>
+    <td style="text-align:center"><button type="button" class="btn btn-bad btn-sm" title="Remove document" onclick="removeDocRow(this)" style="padding:0 7px">&times;</button></td>
+  `;
+    tr.querySelector(".vgp-doc-label").value = d.label || "";
+    tr.querySelector(".vgp-doc-req").checked = !!d.required;
+    tr.querySelector(".vgp-doc-exp").checked = !!d.has_expiry;
+    tr.querySelector(".vgp-doc-com").checked = !!d.has_comment;
+    tbody.appendChild(tr);
+  }
+
+  function removeDocRow(btn) {
+    const tbody = document.getElementById("vgpDocRows");
+    if (tbody.querySelectorAll("tr").length <= 1) {
+      alert("At least one document upload field is required.");
+      return;
+    }
+    btn.closest("tr").remove();
+  }
+
+  function serializeDocsBeforeSubmit() {
+    const rows = Array.from(document.querySelectorAll("#vgpDocRows tr"));
+    const docs = [];
+    rows.forEach((tr, idx) => {
+      const label = tr.querySelector(".vgp-doc-label").value.trim();
+      if (!label) return;
+      docs.push({
+        key: tr.dataset.docKey || ("doc_" + (idx + 1)),
+        label: label,
+        required: tr.querySelector(".vgp-doc-req").checked,
+        has_expiry: tr.querySelector(".vgp-doc-exp").checked,
+        has_comment: tr.querySelector(".vgp-doc-com").checked,
+      });
+    });
+    if (!docs.length) {
+      alert("Please add at least one document field.");
+      return false;
+    }
+    document.getElementById("doc_schema_json").value = JSON.stringify(docs);
+    return true;
+  }
+
+  function openMasterModal() {
+    document.getElementById("vgpMasterModalBackdrop").style.display = "flex";
+  }
+
+  function closeMasterModal() {
+    document.getElementById("vgpMasterModalBackdrop").style.display = "none";
+  }
+
+  function openAddGatepassType() {
+    resetMasterForm();
+    openMasterModal();
+  }
+
+  function editGatepassType(t) {
+    document.getElementById("vgpMasterFormTitle").textContent = "Edit Gatepass Type: " + t.name;
+    document.getElementById("vgpMasterAction").value = "update";
+    document.getElementById("vgpMasterTypeId").value = t.id;
+    document.getElementById("gt_name").value = t.name || "";
+    document.getElementById("gt_code").value = t.code || "";
+    document.getElementById("gt_desc").value = t.description || "";
+    document.getElementById("gt_color").value = t.sticker_color || "#ffff00";
+    document.getElementById("gt_tcolor").value = t.sticker_text_color || "#000000";
+    document.getElementById("gt_days").value = t.default_validity_days || 365;
+
+    const st = t.style || {};
+    document.getElementById("gt_font").value = st.font || defaultSiteFont;
+    syncFontSize(st.font_size || defaultSiteSize);
+    document.getElementById("gt_font_bold").checked = !!st.font_bold;
+    document.getElementById("gt_layout_shape").value = st.layout_shape || "circle";
+    document.getElementById("gt_sticker_size").value = st.sticker_size || "md";
+    document.getElementById("gt_border_width").value = String(st.border_width || 0);
+    document.getElementById("gt_border_color").value = st.border_color || "#000000";
+    document.getElementById("gt_text_align").value = st.text_align || "center";
+    document.getElementById("gt_show_site").checked = st.show_site !== false;
+    document.getElementById("gt_show_email").checked = st.show_email !== false;
+    document.getElementById("gt_show_name").checked = st.show_name !== false;
+    document.getElementById("gt_show_phone").checked = st.show_phone !== false;
+    document.getElementById("gt_show_valid_till").checked = st.show_valid_till !== false;
+    document.getElementById("gt_show_req_no").checked = !!st.show_req_no;
+
+    renderDocRows((t.docs && t.docs.length) ? t.docs : defaultDocs);
+    document.getElementById("vgpMasterReset").style.display = "";
+    updateStickerPreview();
+    openMasterModal();
+  }
+
+  function resetMasterForm() {
+    document.getElementById("vgpMasterForm").reset();
+    document.getElementById("vgpMasterAction").value = "create";
+    document.getElementById("vgpMasterTypeId").value = "";
+    document.getElementById("vgpMasterFormTitle").textContent = "Add Gatepass Type ({{ g.site.name if g.site else '' }})";
+    document.getElementById("vgpMasterReset").style.display = "none";
+    document.getElementById("gt_font").value = defaultSiteFont;
+    syncFontSize(defaultSiteSize);
+    document.getElementById("gt_font_bold").checked = false;
+    document.getElementById("gt_layout_shape").value = "circle";
+    document.getElementById("gt_sticker_size").value = "md";
+    document.getElementById("gt_border_width").value = "0";
+    document.getElementById("gt_border_color").value = "#000000";
+    document.getElementById("gt_text_align").value = "center";
+    document.getElementById("gt_show_site").checked = true;
+    document.getElementById("gt_show_email").checked = true;
+    document.getElementById("gt_show_name").checked = true;
+    document.getElementById("gt_show_phone").checked = true;
+    document.getElementById("gt_show_valid_till").checked = true;
+    document.getElementById("gt_show_req_no").checked = false;
+    renderDocRows(defaultDocs);
+    updateStickerPreview();
+  }
+
+  document.getElementById("vgpMasterModalBackdrop")?.addEventListener("click", function (e) {
+    if (e.target === this) closeMasterModal();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") closeMasterModal();
+  });
+
+  // Initialize dynamic document rows & preview on page load
+  renderDocRows(defaultDocs);
+  updateStickerPreview();
+</script>
+{% endblock %}

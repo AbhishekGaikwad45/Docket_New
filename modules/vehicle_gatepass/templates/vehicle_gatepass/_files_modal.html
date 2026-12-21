@@ -1,0 +1,87 @@
+{# Shared modal: "Files for <Vehicle Number>" with View PDF actions #}
+<div id="vgpFilesBackdrop" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:1000;align-items:center;justify-content:center;padding:16px">
+  <div role="dialog" aria-modal="true" aria-labelledby="vgpFilesTitle"
+       style="background:#fff;border-radius:10px;width:min(760px,96vw);max-height:86vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #e2e8f0">
+      <h2 id="vgpFilesTitle" style="margin:0;font-size:19px;font-weight:500;color:#1e293b">Files</h2>
+      <button type="button" onclick="closeVgpFilesModal()" aria-label="Close"
+              style="background:none;border:0;font-size:22px;line-height:1;color:#64748b;cursor:pointer;padding:2px 6px">&times;</button>
+    </div>
+    <div style="padding:14px 20px 20px;overflow:auto">
+      <div class="tbl-wrap">
+        <table class="tbl" id="vgpFilesTable">
+          <thead>
+            <tr>
+              <th>File Name</th>
+              <th>Expiry Date</th>
+              <th>Additional Comment</th>
+              <th style="width:120px">Action</th>
+            </tr>
+          </thead>
+          <tbody id="vgpFilesBody">
+            <tr><td colspan="4" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+function openVgpFilesModal(reqId, vehicleNo) {
+  const backdrop = document.getElementById("vgpFilesBackdrop");
+  const title = document.getElementById("vgpFilesTitle");
+  const body = document.getElementById("vgpFilesBody");
+  title.textContent = "Files for " + (vehicleNo || "");
+  body.innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+  backdrop.style.display = "flex";
+
+  fetch("/apps/vehicle_gatepass/request/" + encodeURIComponent(reqId) + "/files", {
+    headers: { "Accept": "application/json" }
+  })
+  .then(r => r.json())
+  .then(data => {
+    const files = data.files || [];
+    if (!files.length) {
+      body.innerHTML = '<tr><td colspan="4" class="empty">No files uploaded for this request.</td></tr>';
+      return;
+    }
+    body.innerHTML = "";
+    files.forEach(f => {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      tdName.textContent = f.doc_label + " [PDF]";
+      const tdExp = document.createElement("td");
+      tdExp.textContent = f.expiry_date || "-";
+      const tdCom = document.createElement("td");
+      tdCom.textContent = f.comment || "";
+      const tdAct = document.createElement("td");
+      const a = document.createElement("a");
+      a.href = f.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "btn btn-primary btn-sm";
+      a.textContent = "View PDF";
+      tdAct.appendChild(a);
+      tr.appendChild(tdName);
+      tr.appendChild(tdExp);
+      tr.appendChild(tdCom);
+      tr.appendChild(tdAct);
+      body.appendChild(tr);
+    });
+  })
+  .catch(() => {
+    body.innerHTML = '<tr><td colspan="4" class="empty">Unable to load files.</td></tr>';
+  });
+}
+
+function closeVgpFilesModal() {
+  document.getElementById("vgpFilesBackdrop").style.display = "none";
+}
+
+document.getElementById("vgpFilesBackdrop")?.addEventListener("click", function(e) {
+  if (e.target === this) closeVgpFilesModal();
+});
+document.addEventListener("keydown", function(e) {
+  if (e.key === "Escape") closeVgpFilesModal();
+});
+</script>

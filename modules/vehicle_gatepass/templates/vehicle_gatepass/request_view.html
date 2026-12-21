@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ req.req_no }} · Vehicle Gatepass{% endblock %}
+{% block content %}
+{% set heading, active = req.req_no ~ " · " ~ req.vehicle_no, "mine" %}{% include "vehicle_gatepass/_nav.html" %}
+
+<div class="grid g2" style="align-items:start">
+  <section class="card">
+    <div class="card-head">
+      <h2>Gatepass Details</h2>
+      <span class="badge {{ req.status_badge }}">{{ req.status_label }}</span>
+    </div>
+    <dl class="kv">
+      <dt>Request No</dt><dd class="mono">{{ req.req_no }}</dd>
+      <dt>Site</dt><dd>{{ req.site.name if req.site else '-' }}</dd>
+      <dt>Gatepass Type</dt><dd><b>{{ req.gatepass_type_name }}</b></dd>
+      <dt>Vehicle Number</dt><dd><b>{{ req.vehicle_no }}</b></dd>
+      <dt>Contact Name</dt><dd>{{ req.contact_name }}</dd>
+      <dt>Contact Email</dt><dd>{{ req.contact_email or '-' }}</dd>
+      <dt>Contact Phone</dt><dd>{{ req.contact_phone }}</dd>
+      <dt>Requested By</dt><dd>{{ req.applicant.label if req.applicant else req.applicant_id }}</dd>
+      <dt>Created On</dt><dd>{{ req.created_at.strftime('%B %d, %Y %H:%M') }}</dd>
+      <dt>Valid Till</dt><dd>{{ req.valid_till.strftime('%B %d, %Y') if req.valid_till else '-' }}</dd>
+      {% if req.rejection_comment %}
+        <dt>Rejection Comment</dt><dd style="color:#c62828">{{ req.rejection_comment }}</dd>
+      {% endif %}
+      {% if req.decided_by %}
+        <dt>Decided By</dt><dd>{{ req.decided_by.name }} ({{ req.decided_at.strftime('%d %b %Y %H:%M') if req.decided_at else '' }})</dd>
+      {% endif %}
+    </dl>
+
+    <div class="row" style="margin-top:16px">
+      {% if req.status == 'approved' and vgp_can_print_req(current_user, req) %}
+        <a class="btn btn-primary" target="_blank" href="{{ url_for('vehicle_gatepass.sticker_single', req_id=req.id) }}">Print Circular Sticker</a>
+      {% endif %}
+      {% if req.status == 'pending' and can_approve %}
+        <form method="post" action="{{ url_for('vehicle_gatepass.approve_request', req_id=req.id) }}" class="row" style="gap:8px">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <input type="date" name="valid_till" value="{{ req.suggested_valid_till.strftime('%Y-%m-%d') }}" style="max-width:160px" required>
+          <button type="submit" class="btn btn-ok">Approve</button>
+        </form>
+      {% endif %}
+    </div>
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Uploaded Documents ({{ req.documents|length }})</h2>
+      <div class="tbl-wrap">
+        <table class="tbl compact">
+          <thead>
+            <tr><th>File Name</th><th>Expiry Date</th><th>Additional Comment</th><th>Action</th></tr>
+          </thead>
+          <tbody>
+          {% for d in req.documents %}
+            <tr>
+              <td>{{ d.doc_label }} [PDF]<div class="small muted">{{ d.file_name }}</div></td>
+              <td>{{ d.expiry_date.strftime('%b. %d, %Y') if d.expiry_date else '-' }}</td>
+              <td class="small">{{ d.comment or '' }}</td>
+              <td><a class="btn btn-primary btn-sm" target="_blank" href="{{ url_for('vehicle_gatepass.view_file', doc_id=d.id) }}">View PDF</a></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="4" class="empty">No documents uploaded.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    {% if tasks %}
+    <section class="card">
+      <h2>Approval Flow ({{ req.gatepass_type_name }})</h2>
+      <div class="tbl-wrap">
+        <table class="tbl compact">
+          <thead><tr><th>Level</th><th>Approvers</th><th>Status</th><th>Remarks</th></tr></thead>
+          <tbody>
+          {% for t in tasks %}
+            <tr>
+              <td><b>{{ t.label }}</b></td>
+              <td class="small">{{ t.candidate_people|map(attribute='name')|join(', ') or '-' }}</td>
+              <td><span class="badge b-{{ t.status }}">{{ t.status|title }}</span></td>
+              <td class="small">{{ t.remarks or '-' }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

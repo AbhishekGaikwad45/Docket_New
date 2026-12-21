@@ -142,7 +142,7 @@ def permission_required(app_code, *perms):
             from core.registry import is_app_enabled_for_site
             if not any(can(g.user, app_code, p) for p in perms):
                 abort(403)
-            if not is_app_enabled_for_site(app_code, g.get("site_id")):
+            if not is_app_enabled_for_site(app_code, g.get("site_id")) and not (app_code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and can(g.user, app_code, "admin")):
                 flash("This application is not enabled for the selected site.", "error")
                 return redirect(url_for("main.home"))
             return view(*args, **kwargs)
