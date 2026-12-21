@@ -1,7 +1,7 @@
 """add vehicle gatepass module tables (vgp_types, vgp_requests, vgp_documents)
 
 Revision ID: 9e8d7c6b5a4f
-Revises: 8b9c0d1e2f4a
+Revises: d5e6f7a8b9c0
 Create Date: 2026-12-17 14:20:00.000000
 """
 from alembic import op
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 
 revision = '9e8d7c6b5a4f'
-down_revision = '8b9c0d1e2f4a'
+down_revision = 'd5e6f7a8b9c0'
 branch_labels = None
 depends_on = None
 
