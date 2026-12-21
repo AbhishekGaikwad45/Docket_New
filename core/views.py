@@ -24,8 +24,15 @@ def home():
         sid = g.get("site_id")
         ext_apps = apps_for_user(g.user, sid, include_all_for_admin=_can_manage(g.user, sid))
     # Red counts = things to act on + unread updates ("approval needed" notes are already counted as tasks).
-    badges = {app.code: (app.badge(g.user) if app.badge else 0) + unread(g.user, app.code).filter_by(kind="update").count()
-              for app in apps}
+    # For vehicle_gatepass, keep the Home tile badge strictly to pending approval requests only.
+    badges = {
+        app.code: (
+            (app.badge(g.user) if app.badge else 0)
+            if app.code == "vehicle_gatepass"
+            else (app.badge(g.user) if app.badge else 0) + unread(g.user, app.code).filter_by(kind="update").count()
+        )
+        for app in apps
+    }
     tasks_badge = len(approvals.pending_for(g.user, site_id=g.get("site_id"))) + unread(g.user).filter_by(kind="update").count()
     return render_template("home.html", apps=apps, ext_apps=ext_apps, badges=badges, task_count=tasks_badge,
                            banner=current_app.config["BANNER_TEXT"], banner_url=current_app.config["BANNER_URL"])

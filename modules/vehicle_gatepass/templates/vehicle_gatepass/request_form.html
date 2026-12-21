@@ -1,0 +1,566 @@
+
+{% extends "base.html" %}
+{% block title %}Request Gatepass · Vehicle Gatepass{% endblock %}
+{% block content %}
+
+{% set heading, active = "Request Vehicle Gatepass", "request" %}
+{% include "vehicle_gatepass/_nav.html" %}
+
+<style>
+  .vgp-form-wrap {
+    max-width: 860px;
+    margin: 0 auto;
+  }
+
+  .vgp-doc-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .vgp-doc-box {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--page);
+  }
+
+  .vgp-doc-box label {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .vgp-doc-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  @media (max-width: 720px) {
+    .vgp-doc-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<div class="vgp-form-wrap">
+
+  {% if not types %}
+
+    <section class="card">
+      <div class="flash flash-info" style="margin:0">
+        No Gatepass Types are active for
+        {{ g.site.name if g.site else 'this site' }}.
+        Ask an admin to configure them under Masters.
+      </div>
+    </section>
+
+  {% else %}
+
+  <form method="post"
+        enctype="multipart/form-data"
+        id="vgpRequestForm"
+        class="stack">
+
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+    <div id="vgpLimitBanner" class="flash flash-error" style="display:none;margin:0"></div>
+
+    <!-- SECTION 1: GATEPASS AND CONTACT DETAILS -->
+
+    <section class="card">
+
+      <div class="card-head">
+        <h2>1. Gatepass &amp; Contact Particulars</h2>
+
+        <span class="badge b-arranged">
+          {{ g.site.name if g.site else '' }}
+        </span>
+      </div>
+
+      <div class="grid g2">
+
+        <div class="field">
+          <label class="req" for="gatepass_type_id">
+            Gatepass Type
+          </label>
+
+          <select name="gatepass_type_id"
+                  id="gatepass_type_id"
+                  required>
+
+            {% for t in types %}
+              <option value="{{ t.id }}"
+                {{ 'selected' if t.id == selected_type_id }}>
+                {{ t.name }}
+              </option>
+            {% endfor %}
+
+          </select>
+          <div id="vgpQuotaInfo" class="small muted" style="margin-top:4px;display:none"></div>
+        </div>
+
+        <div class="field">
+          <label class="req" for="vehicle_no">
+            Vehicle Number
+          </label>
+
+          <input type="text"
+                 name="vehicle_no"
+                 id="vehicle_no"
+                 placeholder="e.g. MH02CP0559"
+                 required
+                 style="text-transform:uppercase">
+        </div>
+
+      </div>
+
+      <div class="grid g3">
+
+        <div class="field">
+          <label class="req" for="contact_name">
+            Contact Name
+          </label>
+
+          <input type="text"
+                 name="contact_name"
+                 id="contact_name"
+                 placeholder="Enter Name"
+                 value="{{ current_user.name }}"
+                 required>
+        </div>
+
+        <div class="field">
+          <label for="contact_email">
+            Contact Email
+          </label>
+
+          <input type="email"
+                 name="contact_email"
+                 id="contact_email"
+                 placeholder="Enter Email"
+                 value="{{ current_user.email or '' }}">
+        </div>
+
+        <div class="field">
+          <label class="req" for="contact_phone">
+            Contact Phone
+          </label>
+
+          <input type="tel"
+                 name="contact_phone"
+                 id="contact_phone"
+                 placeholder="Enter 10-digit mobile number"
+                 value="{{ current_user.phone or '' }}"
+                 maxlength="10"
+                 minlength="10"
+                 pattern="[0-9]{10}"
+                 inputmode="numeric"
+                 autocomplete="tel"
+                 required
+                 title="Please enter a valid 10-digit mobile number.">
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- SECTION 2: DOCUMENT UPLOAD -->
+
+    <section class="card">
+
+      <h2>
+        2. Documents Upload
+        ({{ 'PDF Only' if allowed_file_types == 'PDF Only' else 'PDF, PNG & JPG' }})
+      </h2>
+
+      <div id="vgpDocSlots" class="vgp-doc-grid"></div>
+
+      {% if has_chart %}
+
+      <div id="vgpApprovalPreview"
+           style="margin-top:14px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--page)">
+
+        <div style="font-size:12.5px;font-weight:500;color:var(--text);margin-bottom:4px">
+          Approval Route (for selected Gatepass Type)
+        </div>
+
+        <div id="vgpApprovalSteps" class="small muted"></div>
+
+      </div>
+
+      {% endif %}
+
+      <div class="row" style="margin-top:16px">
+
+        <button type="submit" id="vgpSubmitBtn" class="btn btn-primary">
+          Create Gatepass
+        </button>
+
+        <a class="btn"
+           href="{{ url_for('vehicle_gatepass.my_requests') }}">
+          My Requests
+        </a>
+
+      </div>
+
+    </section>
+
+  </form>
+
+  {% endif %}
+
+</div>
+
+<script>
+(function() {
+
+  // Existing Gatepass Configuration
+
+  const typesData = {{ types_json|tojson }};
+
+  const passLimits = {{ (pass_limits or {})|tojson }};
+
+  const approvalPlans = {{ approval_plans|tojson if has_chart else '{}' }};
+
+  const docAcceptStr = {{
+    ('.pdf,application/pdf'
+    if allowed_file_types == 'PDF Only'
+    else '.pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg')|tojson
+  }};
+
+  const docExtHint = {{
+    ('PDF'
+    if allowed_file_types == 'PDF Only'
+    else 'PDF / Image')|tojson
+  }};
+
+  const typeSelect = document.getElementById("gatepass_type_id");
+
+  const container = document.getElementById("vgpDocSlots");
+
+  const stepsBox = document.getElementById("vgpApprovalSteps");
+
+  const limitBanner = document.getElementById("vgpLimitBanner");
+
+  const quotaInfo = document.getElementById("vgpQuotaInfo");
+
+  const submitBtn = document.getElementById("vgpSubmitBtn");
+
+  if (!typeSelect || !container) return;
+
+  function updatePassLimitBanner(selectedId) {
+    if (!limitBanner || !submitBtn) return;
+    const t = typesData.find(x => String(x.id) === String(selectedId));
+    if (!t) {
+      limitBanner.style.display = "none";
+      if (quotaInfo) quotaInfo.style.display = "none";
+      submitBtn.disabled = false;
+      return;
+    }
+    const isCont = Boolean(t.is_contractor);
+    const active = Number(isCont ? passLimits.contractor_active : passLimits.personal_active) || 0;
+    const limit = Number(isCont ? passLimits.contractor_limit : passLimits.personal_limit) || 0;
+    const kind = isCont ? "contractor" : "personal";
+    const scope = passLimits.scope_text || "in the last 12 months";
+    if (quotaInfo) {
+      if (limit > 0) {
+        const rem = Math.max(0, limit - active);
+        quotaInfo.textContent = `Used ${active} of ${limit} ${kind} requests ${scope} (${rem} remaining).`;
+        quotaInfo.style.display = "block";
+      } else {
+        quotaInfo.style.display = "none";
+      }
+    }
+    if (limit > 0 && active >= limit) {
+      limitBanner.textContent =
+        `Maximum ${kind} gatepass limit reached (${active}/${limit} ${scope}). ` +
+        `Cancel a pending pass or wait until an older pass falls outside the limit period.`;
+      limitBanner.style.display = "block";
+      submitBtn.disabled = true;
+    } else {
+      limitBanner.style.display = "none";
+      submitBtn.disabled = false;
+    }
+  }
+
+
+  // ==========================================
+  // CONTACT PHONE VALIDATION
+  // ==========================================
+
+  const contactPhone = document.getElementById("contact_phone");
+
+  if (contactPhone) {
+
+    // Remove non-numeric characters and limit to 10 digits
+
+    contactPhone.addEventListener("input", function() {
+
+      this.value = this.value
+        .replace(/[^0-9]/g, "")
+        .slice(0, 10);
+
+      this.setCustomValidity("");
+
+    });
+
+    // Validate mobile number before form submission
+
+    contactPhone.addEventListener("invalid", function() {
+
+      if (this.validity.valueMissing) {
+
+        this.setCustomValidity(
+          "Please enter your mobile number."
+        );
+
+      } else {
+
+        this.setCustomValidity(
+          "Please enter a valid 10-digit mobile number."
+        );
+
+      }
+
+    });
+
+  }
+
+
+  // ==========================================
+  // RENDER APPROVAL PLAN
+  // ==========================================
+
+  function renderApprovalPlan(selectedId) {
+
+    if (!stepsBox) return;
+
+    const steps =
+      approvalPlans[String(selectedId)] ||
+      approvalPlans[selectedId] ||
+      [];
+
+    if (!steps.length) {
+
+      stepsBox.innerHTML =
+        "<span>No conditional approval steps required for this Gatepass Type (goes to Gatepass Approvals queue).</span>";
+
+      return;
+    }
+
+    stepsBox.innerHTML = "";
+
+    steps.forEach((st, idx) => {
+
+      const span = document.createElement("span");
+
+      span.style.display = "inline-flex";
+      span.style.alignItems = "center";
+      span.style.gap = "5px";
+      span.style.marginRight = "10px";
+
+      if (st.error) {
+
+        span.style.color = "#b91c1c";
+
+        span.textContent =
+          (idx + 1) + ". " + st.label + ": " + st.error;
+
+      } else {
+
+        const who =
+          (st.approvers && st.approvers.length)
+            ? st.approvers.join(", ")
+            : (st.note || "Auto");
+
+        span.innerHTML = `<b>${idx + 1}.</b> `;
+
+        const lblTxt = document.createTextNode(
+          st.label + " (" + who + ")"
+        );
+
+        span.appendChild(lblTxt);
+
+      }
+
+      stepsBox.appendChild(span);
+
+    });
+
+  }
+
+
+  // ==========================================
+  // RENDER DYNAMIC DOCUMENTS
+  // ==========================================
+
+  function renderDocs() {
+
+    const selectedId = parseInt(typeSelect.value, 10);
+
+    renderApprovalPlan(selectedId);
+
+    const gt =
+      typesData.find(t => t.id === selectedId) ||
+      typesData[0];
+
+    container.innerHTML = "";
+
+    if (!gt || !gt.docs) return;
+
+    gt.docs.forEach(doc => {
+
+      const box = document.createElement("div");
+
+      box.className = "vgp-doc-box";
+
+      // Document Label
+
+      const lbl = document.createElement("label");
+
+      lbl.setAttribute("for", "doc_file_" + doc.key);
+
+      if (doc.required) {
+        lbl.className = "req";
+      }
+
+      lbl.textContent = doc.label + " (" + docExtHint + ")";
+
+      box.appendChild(lbl);
+
+      const row = document.createElement("div");
+
+      row.className = "vgp-doc-row";
+
+
+      // Document File Input
+
+      const fileInput = document.createElement("input");
+
+      fileInput.type = "file";
+
+      fileInput.name = "doc_file_" + doc.key;
+
+      fileInput.id = "doc_file_" + doc.key;
+
+      fileInput.accept = docAcceptStr;
+
+      if (doc.required) {
+        fileInput.required = true;
+      }
+
+      fileInput.style.height = "auto";
+
+      fileInput.style.padding = "6px";
+
+      row.appendChild(fileInput);
+
+
+      // Document Expiry Date
+
+      if (doc.has_expiry) {
+
+        const expWrap = document.createElement("div");
+
+        const expLbl = document.createElement("label");
+
+        expLbl.setAttribute("for", "doc_expiry_" + doc.key);
+
+        if (doc.required) {
+          expLbl.className = "req";
+        }
+
+        expLbl.textContent = "Expiry Date";
+
+        expLbl.style.fontWeight = "500";
+
+        expLbl.style.fontSize = "11.5px";
+
+        const expInput = document.createElement("input");
+
+        expInput.type = "date";
+
+        expInput.name = "doc_expiry_" + doc.key;
+
+        expInput.id = "doc_expiry_" + doc.key;
+
+        if (doc.required) {
+          expInput.required = true;
+        }
+
+        expWrap.appendChild(expLbl);
+
+        expWrap.appendChild(expInput);
+
+        row.appendChild(expWrap);
+
+      }
+
+
+      // Additional Comment
+
+      if (doc.has_comment) {
+
+        const comWrap = document.createElement("div");
+
+        const comLbl = document.createElement("label");
+
+        comLbl.setAttribute("for", "doc_comment_" + doc.key);
+
+        comLbl.textContent = "Additional Comment";
+
+        comLbl.style.fontWeight = "500";
+
+        comLbl.style.fontSize = "11.5px";
+
+        const comInput = document.createElement("input");
+
+        comInput.type = "text";
+
+        comInput.name = "doc_comment_" + doc.key;
+
+        comInput.id = "doc_comment_" + doc.key;
+
+        comInput.placeholder =
+          "Optional comment for " + doc.label;
+
+        comWrap.appendChild(comLbl);
+
+        comWrap.appendChild(comInput);
+
+        row.appendChild(comWrap);
+
+      }
+
+      box.appendChild(row);
+
+      container.appendChild(box);
+
+    });
+
+  }
+
+
+  // ==========================================
+  // GATEPASS TYPE CHANGE
+  // ==========================================
+
+  typeSelect.addEventListener("change", function() {
+    renderDocs();
+    updatePassLimitBanner(typeSelect.value);
+  });
+
+
+  // Initial Document, Approval, and Pass Limit Rendering
+
+  renderDocs();
+  updatePassLimitBanner(typeSelect.value);
+
+})();
+</script>
+
+{% endblock %}

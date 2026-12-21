@@ -94,9 +94,11 @@
     <a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee App Access</a>
   {% else %}
     <a href="?tab=access" class="{{ 'on' if tab == 'access' }}">Access</a>
-    <a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee Access</a>
+    {% if app.code != 'vehicle_gatepass' %}<a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee Access</a>{% endif %}
   {% endif %}
-  {% if app.approval_record %}<a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">Approval org chart</a>{% endif %}
+  {% if app.code == 'vehicle_gatepass' %}
+    <a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">Approvals</a>
+  {% elif app.approval_record %}<a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">Approval org chart</a>{% endif %}
   <a href="?tab=settings" class="{{ 'on' if tab == 'settings' }}">Settings</a>
   <span class="spacer"></span><a href="{{ url_for(app.home_endpoint) }}">Open app →</a>
 </nav>
@@ -397,6 +399,9 @@ function toggleModEmps(checked) {
 </div>
 {% endif %}
 
+{% elif tab == 'approvals' and app.code == 'vehicle_gatepass' %}
+{% include "vehicle_gatepass/_config_approvals.html" %}
+
 {% elif tab == 'approvals' %}
 <div class="org-workspace">
   <div class="stack" style="min-width:0">
@@ -488,7 +493,7 @@ function toggleModEmps(checked) {
 </dialog>
 
 {% else %}
-<form method="post" class="card" style="max-width:760px">
+<form method="post" class="card" style="max-width:760px{{ ';margin:0 auto' if app.code == 'vehicle_gatepass' }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div style="margin-bottom:14px;font-size:14px;font-weight:600">
     Settings for Site: <span class="badge b-arranged" style="font-size:12.5px;padding:3px 8px">{{ g.site.name if g.site else 'Global' }}</span>
@@ -506,6 +511,10 @@ function toggleModEmps(checked) {
           <select name="{{ key }}" style="max-width:160px"><option value="1" {{ 'selected' if settings[key] }}>Yes</option><option value="0" {{ 'selected' if not settings[key] }}>No</option></select>
         {% elif spec.type == 'choice' %}
           <select name="{{ key }}">{% for c in spec.choices %}<option {{ 'selected' if settings[key] == c }}>{{ c }}</option>{% endfor %}</select>
+        {% elif spec.type == 'int' and app.code == 'vehicle_gatepass' %}
+          <input type="number" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min is defined %}min="{{ spec.min }}"{% endif %} {% if spec.max is defined %}max="{{ spec.max }}"{% endif %} style="max-width:260px" required>
+        {% elif app.code == 'vehicle_gatepass' %}
+          <input type="text" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min_len is defined %}required minlength="{{ spec.min_len }}"{% endif %} {% if spec.max_len is defined %}maxlength="{{ spec.max_len }}"{% endif %} {% if spec.pattern is defined %}pattern="{{ spec.pattern[1:-1] if spec.pattern.startswith('^') and spec.pattern.endswith('$') else spec.pattern }}"{% endif %} style="max-width:260px">
         {% else %}
           <input type="{{ 'number' if spec.type == 'int' else 'text' }}" name="{{ key }}" value="{{ settings[key] }}" style="max-width:260px">
         {% endif %}

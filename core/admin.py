@@ -478,6 +478,8 @@ def app_config(code):
         ensure_other_apps_ready()
         if tab == "access":
             tab = "emp_access"
+    elif code == "vehicle_gatepass" and tab == "emp_access":
+        tab = "access"
 
     if request.method == "POST":
         if code == "other_apps" and tab == "apps":
@@ -494,6 +496,17 @@ def app_config(code):
             "approvals": _save_chart,
             "settings": _save_settings,
         }.get(tab)
+        if code == "vehicle_gatepass" and tab == "approvals":
+            from modules.vehicle_gatepass.views import _handle_config_approvals_post
+            _handle_config_approvals_post(curr_site_id)
+            return redirect(url_for("admin.app_config", code=code, tab=tab))
+        if code == "vehicle_gatepass" and tab == "settings":
+            from modules.vehicle_gatepass.views import _handle_config_settings_post
+            if _handle_config_settings_post(app, curr_site_id):
+                db.session.commit()
+                flash("Configuration saved.", "success")
+            return redirect(url_for("admin.app_config", code=code, tab=tab))
+        handler = {"access": _save_grant, "approvals": _save_chart, "settings": _save_settings}.get(tab)
         if handler and handler(app) is not False:
             db.session.commit()
             if tab != "emp_access":
@@ -512,6 +525,9 @@ def app_config(code):
         emp_id = (request.values.get("employee_id") or "").strip()
         ext_ctx = _access_context(curr_site_id, emp_id)
         ext_ctx.pop("departments", None)
+    elif code == "vehicle_gatepass" and tab == "approvals":
+        from modules.vehicle_gatepass.views import _config_approvals_context
+        ext_ctx = _config_approvals_context(curr_site_id)
     grants_q = AppGrant.query.filter_by(app_code=code)
     if curr_site_id:
         grants_q = grants_q.filter((AppGrant.site_id == curr_site_id) | (AppGrant.site_id.is_(None)))
@@ -671,9 +687,17 @@ def _save_grant(app):
         value = f.get("department", "")
     elif kind == "employee":
         value = f.get("employee_id", "").strip()
+        # Older cached employee pickers submitted the visible "ID · Name" label.
+        # Store grants against the canonical employee ID regardless of picker version.
+        if "·" in value:
+            value = value.split("·", 1)[0].strip()
     elif kind == "email":
         value = f.get("email", "").strip().lower()
-        if not value or "@" not in value or "." not in value:
+        bad = (not value or "@" not in value or "." not in value)
+        if not bad and app.code == "vehicle_gatepass":
+            import re
+            bad = not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$", value)
+        if bad:
             flash("Enter a valid email address.", "error")
             return False
     else:
@@ -962,6 +986,7 @@ def _apply_site_modules(site_id, enabled_codes):
     for code in SITE_MODULE_CODES:
         if code not in APPS:
             continue
+    for code in ("guest_house", "vehicle_req", "vehicle_gatepass"):
         is_on = code in enabled_codes
         set_setting(code, "enabled", is_on, site_id=site_id)
         if is_on and code != "other_apps" and not AppGrant.query.filter_by(app_code=code, permission="use", site_id=site_id).first():
@@ -979,6 +1004,7 @@ def _apply_site_modules(site_id, enabled_codes):
 def sites_page():
     from core.models import Site
     configurable = [APPS[c] for c in SITE_MODULE_CODES if c in APPS]
+    configurable = [APPS[c] for c in ("guest_house", "vehicle_req", "vehicle_gatepass") if c in APPS]
     if request.method == "POST":
         action = request.form.get("action")
         if action == "create":
