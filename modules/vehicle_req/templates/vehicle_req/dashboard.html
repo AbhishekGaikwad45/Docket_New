@@ -3,6 +3,17 @@
 {% block content %}
 {% set heading, active = "Vehicle Requisition Dashboard", "dashboard" %}{% include "vehicle_req/_nav.html" %}
 
+{% if pending_rating_reqs is defined and pending_rating_reqs %}
+<div class="flash flash-info" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-left:4px solid #0284c7">
+  <div>
+    <b>Please Rate Your Ride:</b> Your ride
+    ({% for pr in pending_rating_reqs %}<b>{{ pr.req_no }}</b>{% if not loop.last %}, {% endif %}{% endfor %})
+    is ready for feedback — <b>this will help us improve Admin Desk vehicle arrangements and driver service!</b>
+  </div>
+  <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=pending_rating_reqs[0].id) }}#trip_rating_card">Rate Now</a>
+</div>
+{% endif %}
+
 <div class="grid g4">
   <div class="stat accent"><div class="k">My requests</div><div class="v">{{ stats.my_total }}</div><div class="s">{{ stats.my_active }} active</div></div>
   <div class="stat {{ 'warn' if stats.pending_my_approval else '' }}"><div class="k">Approvals waiting for you</div><div class="v">{{ stats.pending_my_approval }}</div>

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Rate Trip {{ req.req_no if req else '' }} · Vehicle Requisition{% endblock %}
+{% block content %}
+<section class="card" style="max-width:640px;margin:16px auto">
+  {% if error %}
+    <h2>Trip Feedback</h2>
+    <div class="flash flash-error">{{ error }}</div>
+  {% elif success %}
+    <h2>Thank You for Your Feedback!</h2>
+    <p class="muted">Your ratings for <b>{{ req.req_no }}</b> have been recorded.</p>
+    <dl class="kv" style="margin:12px 0">
+      <dt>Admin Desk Arrangement</dt><dd><b>{{ req.admin_rating }} / 5</b></dd>
+      <dt>Driver ({{ driver_label }})</dt><dd><b>{{ req.driver_rating }} / 5</b> ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }})</dd>
+      {% if req.feedback_remarks %}<dt>Remarks</dt><dd>{{ req.feedback_remarks }}</dd>{% endif %}
+    </dl>
+    <a class="btn btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=req.id) }}">View Requisition</a>
+  {% elif already_rated %}
+    <h2>Trip Already Rated</h2>
+    <p class="muted">Ratings for <b>{{ req.req_no }}</b> have already been submitted.</p>
+    <dl class="kv" style="margin:12px 0">
+      <dt>Admin Desk Arrangement</dt><dd><b>{{ req.admin_rating }} / 5</b></dd>
+      <dt>Driver ({{ driver_label }})</dt><dd><b>{{ req.driver_rating }} / 5</b></dd>
+      {% if req.feedback_remarks %}<dt>Remarks</dt><dd>{{ req.feedback_remarks }}</dd>{% endif %}
+    </dl>
+    <a class="btn btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=req.id) }}">View Requisition</a>
+  {% else %}
+    <h2>{{ 'Confirm Trip Completed & Rate Arrangement & Driver' if req.status == 'arranged' else 'Rate Trip Arrangement & Driver' }} · {{ req.req_no }}</h2>
+    <p class="help">{{ req.travel_date.strftime('%d %b %Y') }} · {{ req.pickup_location }} &rarr; {{ req.destination }} · Vehicle <b>{{ req.vehicle_no or '-' }}</b> ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }} · Driver: <b>{{ driver_label }}</b>)</p>
+    <p class="small muted" style="margin-top:4px">Your rating will help us improve Admin Desk vehicle arrangements and driver service.</p>
+    <form method="post" class="stack" style="margin-top:12px">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="field">
+        <label class="req">Admin Desk Vehicle Arrangement Rating</label>
+        <div class="yn" role="radiogroup">
+          {% for n in range(1, 6) %}
+            <input type="radio" id="fb_adm_{{ n }}" name="admin_rating" value="{{ n }}" {{ 'checked' if (request.form.get('admin_rating', type=int) or 5) == n }} required>
+            <label for="fb_adm_{{ n }}">{{ n }} ★</label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="field">
+        <label class="req">Driver Rating ({{ driver_label }} · {{ 'Company' if req.vehicle_source == 'company' else 'Hired' }})</label>
+        <div class="yn" role="radiogroup">
+          {% for n in range(1, 6) %}
+            <input type="radio" id="fb_drv_{{ n }}" name="driver_rating" value="{{ n }}" {{ 'checked' if (request.form.get('driver_rating', type=int) or 5) == n }} required>
+            <label for="fb_drv_{{ n }}">{{ n }} ★</label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="field">
+        <label for="feedback_remarks">Comments / Remarks <span class="muted small">(optional)</span></label>
+        <input type="text" id="feedback_remarks" name="feedback_remarks" value="{{ request.form.get('feedback_remarks', '') }}" placeholder="Share feedback about vehicle arrangement or driver">
+      </div>
+      <div class="row">
+        <button class="btn btn-primary">Submit Rating</button>
+        <a class="btn" href="{{ url_for('vehicle_req.request_view', req_id=req.id) }}">View Request</a>
+      </div>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

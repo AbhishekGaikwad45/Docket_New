@@ -6,7 +6,7 @@
   {% elif ftype is sequence and ftype is not string %}
     <select name="{{ name }}">{% for c in ftype %}<option {{ 'selected' if value == c }}>{{ c }}</option>{% endfor %}</select>
   {% else %}
-    <input type="{{ 'number' if ftype == 'int' else 'text' }}" {{ 'min=1' if ftype == 'int' }} name="{{ name }}" value="{{ value if value is not none else '' }}" {{ 'required' if required }}>
+    <input type="{{ 'number' if ftype == 'int' else 'text' }}" {{ ('min=0' if name == 'amount' else 'min=1') if ftype == 'int' }} name="{{ name }}" value="{{ value if value is not none else '' }}" {{ 'required' if required }}>
   {% endif %}
 {%- endmacro %}
 {% block content %}

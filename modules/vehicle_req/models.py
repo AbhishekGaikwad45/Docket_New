@@ -6,7 +6,7 @@ from sqlalchemy import inspect, text
 from core.db import db
 
 REQUEST_TYPES = ("Official", "Personal")
-PERSONAL_FOR_OPTIONS = ("Self", "Family")
+PERSONAL_FOR_OPTIONS = ("Self", "Someone Else")
 TRIP_KINDS = ("Single Trip", "Round Trip", "Return")
 PERSONAL_TARIFFS = {
     "Single Trip": 700,
@@ -58,6 +58,82 @@ class VehiclePurpose(db.Model):
 
     def __str__(self):
         return self.name
+
+
+class VehicleRate(db.Model):
+    """Per-site Single Trip & Round Trip tariff rates for Vehicle Requisition."""
+    __tablename__ = "vr_rates"
+    __table_args__ = (db.UniqueConstraint("site_id", "trip_type", name="uq_vr_rates_site_trip"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    trip_type = db.Column(db.String(40), nullable=False)
+    amount = db.Column(db.Integer, nullable=False, default=0)
+    remarks = db.Column(db.String(255))
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+
+    site = db.relationship("core.models.Site")
+
+    def __str__(self):
+        return f"{self.trip_type}: Rs. {self.amount}/-"
+
+
+class RoundTripDestination(db.Model):
+    """Per-site Round Trip Destinations master for Vehicle Requisition."""
+    __tablename__ = "vr_round_trip_destinations"
+    __table_args__ = (db.UniqueConstraint("site_id", "name", name="uq_vr_rt_dest_site_name"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    name = db.Column(db.String(150), nullable=False)
+    ticket_required = db.Column(db.Boolean, default=False, nullable=False)
+    remarks = db.Column(db.String(255))
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+
+    site = db.relationship("core.models.Site")
+
+    def __str__(self):
+        return self.name
+
+
+class VehicleUserRating(db.Model):
+    """Per-site user reliability rating for Vehicle Requisition (drops automatically on user cancellation)."""
+    __tablename__ = "vr_user_ratings"
+    __table_args__ = (db.UniqueConstraint("site_id", "employee_id", name="uq_vr_user_rating_site_emp"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    employee_id = db.Column(db.String(50), db.ForeignKey("employees.employee_id", ondelete="CASCADE"), nullable=False, index=True)
+    rating_score = db.Column(db.Integer, nullable=False, default=5)
+    rating_label = db.Column(db.String(20), nullable=False, default="Good")
+    cancel_count = db.Column(db.Integer, nullable=False, default=0)
+    last_cancelled_at = db.Column(db.DateTime)
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, nullable=False)
+
+    site = db.relationship("core.models.Site")
+    employee = db.relationship("core.models.Employee")
+
+
+class VehicleDriverRating(db.Model):
+    """Per-site aggregated driver rating for both Company and Hired drivers."""
+    __tablename__ = "vr_driver_ratings"
+    __table_args__ = (db.UniqueConstraint("site_id", "driver_key", name="uq_vr_driver_rating_site_key"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.Integer, db.ForeignKey("sites.id", ondelete="SET NULL"), index=True)
+    driver_key = db.Column(db.String(200), nullable=False)
+    vehicle_source = db.Column(db.String(20), nullable=False, default="company")  # company / hired
+    driver_name = db.Column(db.String(150), nullable=False)
+    driver_phone = db.Column(db.String(50))
+    vendor_name = db.Column(db.String(150))
+    vehicle_no = db.Column(db.String(50))
+    total_ratings = db.Column(db.Integer, nullable=False, default=0)
+    rating_sum = db.Column(db.Integer, nullable=False, default=0)
+    avg_rating = db.Column(db.Float, nullable=False, default=0.0)
+    last_rated_at = db.Column(db.DateTime)
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, nullable=False)
+
+    site = db.relationship("core.models.Site")
 
 
 class VehicleRequest(db.Model):
@@ -137,6 +213,10 @@ class VehicleRequest(db.Model):
     arrangement_approved_by_id = db.Column(db.String(50), db.ForeignKey("employees.employee_id"))
     arrangement_approved_at = db.Column(db.DateTime)
     completed_at = db.Column(db.DateTime)
+    admin_rating = db.Column(db.Integer)
+    driver_rating = db.Column(db.Integer)
+    feedback_remarks = db.Column(db.String(500))
+    rated_at = db.Column(db.DateTime)
 
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, nullable=False)
@@ -203,10 +283,10 @@ class VehicleRequest(db.Model):
             ("Request Type", f"{self.request_type} ({self.cost_account})"),
         ]
         if self.request_type == "Personal":
-            pfor = self.personal_for or "Self"
+            pfor = "Someone Else" if self.personal_for in ("Someone Else", "Family") else (self.personal_for or "Self")
             rows.append(("Personal Travel For", pfor))
-            if pfor == "Family":
-                rows.append(("Family Member", f"{self.family_member_name or '-'} ({self.family_contact_no or '-'})"))
+            if pfor == "Someone Else":
+                rows.append(("Name & Contact No.", f"{self.family_member_name or '-'} ({self.family_contact_no or '-'})"))
         elif self.purpose:
             rows.append(("Purpose", self.purpose))
         rows.extend([
@@ -306,7 +386,14 @@ def ensure_vr_table_ready():
         from modules.guest_house.models import ensure_location_ticket_ready
         ensure_location_ticket_ready()
         insp = inspect(db.engine)
-        for tbl in (VehiclePurpose.__table__, VehicleRequest.__table__):
+        for tbl in (
+            VehiclePurpose.__table__,
+            VehicleRate.__table__,
+            RoundTripDestination.__table__,
+            VehicleUserRating.__table__,
+            VehicleDriverRating.__table__,
+            VehicleRequest.__table__,
+        ):
             if not insp.has_table(tbl.name):
                 tbl.create(db.engine, checkfirst=True)
         if insp.has_table(VehicleRequest.__tablename__):
@@ -325,6 +412,10 @@ def ensure_vr_table_ready():
                     ("ticket_file", "VARCHAR(255)"),
                     ("ticket_missing_reason", "VARCHAR(255)"),
                     ("has_ticket", "BOOLEAN"),
+                    ("admin_rating", "INTEGER"),
+                    ("driver_rating", "INTEGER"),
+                    ("feedback_remarks", "VARCHAR(500)"),
+                    ("rated_at", "TIMESTAMP"),
                 )
                 if col_name not in cols
             ]

@@ -19,5 +19,11 @@
       <a href="{{ ticket_url }}" style="background:#0284c7;color:#fff;padding:10px 22px;text-decoration:none;border-radius:6px;font-weight:700">View / Download Ticket</a>
       <a href="{{ view_url }}" style="margin-left:8px;color:#0284c7">Open Requisition &rarr;</a>
     </div>
+    {% if feedback_url %}
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 14px;font-size:13px;text-align:center">
+      Once your drive finishes, mark the trip completed and rate Admin Desk arrangement &amp; driver — this will help us improve our service:<br>
+      <a href="{{ feedback_url }}" style="display:inline-block;margin-top:8px;background:#16a34a;color:#fff;padding:8px 16px;text-decoration:none;border-radius:6px;font-weight:600">Trip Completed — Rate Arrangement &amp; Driver</a>
+    </div>
+    {% endif %}
   </div>
 </div>

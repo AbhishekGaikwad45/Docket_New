@@ -2,6 +2,22 @@
 {% block title %}My Vehicle Requests{% endblock %}
 {% block content %}
 {% set heading, active = "My Vehicle Requisitions", "mine" %}{% include "vehicle_req/_nav.html" %}
+{% if pending_rating_reqs is defined and pending_rating_reqs %}
+<div class="flash flash-info" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-left:4px solid #0284c7">
+  <div>
+    <b>Please Rate Your Ride:</b> Your ride
+    ({% for pr in pending_rating_reqs %}<b>{{ pr.req_no }}</b>{% if not loop.last %}, {% endif %}{% endfor %})
+    is ready for your feedback — <b>this will help us improve Admin Desk vehicle arrangements and driver service!</b>
+  </div>
+  <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=pending_rating_reqs[0].id) }}#trip_rating_card">Rate Now</a>
+</div>
+{% endif %}
+{% if my_rating is defined and my_rating %}
+<div class="row" style="margin-bottom:10px;justify-content:flex-end;gap:8px">
+  <span class="small muted">My Rating:</span>
+  <span class="badge {{ 'b-rejected' if my_rating.rating_label == 'Low' else 'b-approved' }}">{{ my_rating.rating_label }} ({{ my_rating.rating_score }}/5{% if my_rating.cancel_count %} · {{ my_rating.cancel_count }} cancelled{% endif %})</span>
+</div>
+{% endif %}
 <div class="tbl-wrap"><table class="tbl">
   <thead><tr><th>Req No</th><th>Type</th><th>Travel Date &amp; Time</th><th>Pickup &rarr; Destination</th><th>Return</th><th>Status</th><th>Vehicle / Duty Slip</th><th></th></tr></thead>
   <tbody>
@@ -14,7 +30,16 @@
       <td>{{ 'Yes' if r.return_required else 'No' }}</td>
       <td><span class="badge {{ r.status_badge }}">{{ r.status_label }}</span></td>
       <td class="small">{{ r.vehicle_no or '-' }}{% if r.duty_slip_no %} · {{ r.duty_slip_no }}{% endif %}</td>
-      <td class="right nowrap"><a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=r.id, download=1) }}">Ticket</a></td>
+      <td class="right nowrap">
+        {% if can_complete_ids is defined and r.id in can_complete_ids %}
+          <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Complete &amp; Rate</a>
+        {% elif unrated_completed_ids is defined and r.id in unrated_completed_ids %}
+          <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Rate Ride</a>
+        {% elif r.rated_at %}
+          <span class="badge b-approved" title="Admin {{ r.admin_rating }}/5 · Driver {{ r.driver_rating }}/5">Rated {{ r.driver_rating }}/5 ★</span>
+        {% endif %}
+        <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=r.id, download=1) }}">Ticket</a>
+      </td>
     </tr>
   {% else %}
     <tr><td colspan="8" class="empty">No vehicle requisitions submitted yet. <a href="{{ url_for('vehicle_req.new_request') }}">Submit one</a>.</td></tr>

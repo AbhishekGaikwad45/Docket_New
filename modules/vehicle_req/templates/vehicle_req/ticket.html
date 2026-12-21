@@ -47,8 +47,8 @@
       <tr><th>Name of Requestor</th><td>{{ req.requestor_name }}</td><th>Employee Code</th><td>{{ req.employee_code }}</td></tr>
       <tr><th>Department</th><td>{{ req.department or '-' }}</td><th>Designation</th><td>{{ req.designation or '-' }}</td></tr>
       <tr><th>Contact Number</th><td>{{ req.contact_no or '-' }}</td><th>Cost Responsibility</th><td>{{ req.cost_account }}{% if req.cost_center %} ({{ req.cost_center }}){% endif %}</td></tr>
-      {% if req.request_type == 'Personal' and req.personal_for == 'Family' %}
-      <tr><th>Family Member Name</th><td>{{ req.family_member_name or '-' }}</td><th>Family Contact No.</th><td>{{ req.family_contact_no or '-' }}</td></tr>
+      {% if req.request_type == 'Personal' and req.personal_for in ('Someone Else', 'Family') %}
+      <tr><th>Name</th><td>{{ req.family_member_name or '-' }}</td><th>Contact No.</th><td>{{ req.family_contact_no or '-' }}</td></tr>
       {% endif %}
     </table>
 
@@ -98,10 +98,11 @@
       {% endif %}
     </table>
 
-    {% if req.request_type == 'Personal' %}
+    {% if req.request_type == 'Personal' and (req.declaration_accepted or req.personal_charge is not none) %}
+    {% set rates = site_rates|default({}) %}
     <div class="note">
-      <b>Declaration (Personal Use):</b> Rs. 700/- Single Trip (Jaigarh ↔ Ratnagiri) · Rs. 1400/- Round Trip (w.e.f. 1st Nov 2022).
-      Selected: <b>{{ req.personal_trip_kind }} (Rs. {{ req.personal_charge }}/-)</b> · Signed: {{ req.declaration_signed_name }} ({{ req.declaration_signed_date.strftime('%d %b %Y') if req.declaration_signed_date else '-' }})
+      <b>Declaration (Personal Use):</b>{% if rates.get('Single Trip') is not none %} Rs. {{ rates['Single Trip'] }}/- Single Trip{% endif %}{% if rates.get('Single Trip') is not none and rates.get('Round Trip') is not none %} ·{% endif %}{% if rates.get('Round Trip') is not none %} Rs. {{ rates['Round Trip'] }}/- Round Trip.{% endif %}
+      Selected: <b>{{ req.personal_trip_kind if req.personal_trip_kind != 'Return' else 'Pickup & Drop' }}{% if req.personal_charge is not none %} (Rs. {{ req.personal_charge }}/-){% endif %}</b> · Signed: {{ req.declaration_signed_name }} ({{ req.declaration_signed_date.strftime('%d %b %Y') if req.declaration_signed_date else '-' }})
     </div>
     {% endif %}
     {% if req.request_type != 'Personal' %}
