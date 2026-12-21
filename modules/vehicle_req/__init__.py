@@ -29,6 +29,48 @@ APP = AppDef(
                            "help": "Display Official option under Request Type for this site."},
         "allow_personal": {"label": "Show Personal request type in form", "type": "checkbox", "default": True,
                            "help": "Display Personal option under Request Type for this site."},
+        "personal_require_approval": {
+            "label": "Require org-chart approval for Personal requests",
+            "type": "checkbox",
+            "default": False,
+            "help": "When unchecked, Personal requests go directly to Admin Desk. Check this to route Personal requests through the site approval org chart.",
+        },
+        "cancel_cutoff_hours": {
+            "label": "Cancellation cutoff before travel (hours)",
+            "type": "int",
+            "default": 4,
+            "help": "Requestor cannot cancel a requisition within this many hours before travel date/time (0 = allow until travel time).",
+        },
+        "cancel_notify_desk": {
+            "label": "Cancellation email: send to Admin Desk",
+            "type": "checkbox",
+            "default": True,
+            "help": "Send email alert to Admin Desk users when a requisition is cancelled.",
+        },
+        "cancel_notify_approvers": {
+            "label": "Cancellation email: send to Approvers / Admin Head",
+            "type": "checkbox",
+            "default": True,
+            "help": "Send email alert to approvers and Admin Head when a requisition is cancelled.",
+        },
+        "cancel_notify_security": {
+            "label": "Cancellation email: send to Security",
+            "type": "checkbox",
+            "default": False,
+            "help": "Send email alert to Security team users when a requisition is cancelled.",
+        },
+        "cancel_notify_vendor": {
+            "label": "Cancellation email: send to Vendor (when hired vehicle allocated)",
+            "type": "checkbox",
+            "default": False,
+            "help": "Send email alert to the hired vendor email when an arranged requisition is cancelled.",
+        },
+        "cancel_extra_emails": {
+            "label": "Cancellation email: additional recipients (Reception, etc.)",
+            "type": "text",
+            "default": "",
+            "help": "Comma-separated email addresses (e.g. reception@company.com, transport@company.com) to notify on cancellation.",
+        },
     },
     conditions={
         "needs_vehicle": "Vehicle requested",

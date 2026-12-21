@@ -424,13 +424,13 @@ function toggleModEmps(checked) {
       <div class="flash flash-info" style="margin:8px 0 12px">
         Using the shared org chart from <b>{{ inherited_chart_app.name }}</b>
         (<a href="{{ url_for('admin.app_config', code=inherited_chart_app.code, tab='approvals') }}">edit shared org chart</a>).
-        Click <b>+ Top level</b> only if you want a separate chart for {{ app.name }}.
+        Editing or adding a level here will automatically create a separate org chart for {{ app.name }}.
       </div>
       {% endif %}
       {% if roots %}<div class="org-top-scroll" id="orgTopScroll" hidden><div id="orgTopScrollInner"></div></div>{% endif %}
       <div class="org-scroll" id="orgScroll">
         {% if roots %}
-          <div class="org-stage" id="orgStage" style="{{ 'pointer-events:none;opacity:.9' if inherited_chart_app }}">
+          <div class="org-stage" id="orgStage">
             <div class="org-canvas" id="orgCanvas">
               <ul class="org">{% for r in roots %}{{ box(r) }}{% endfor %}</ul>
             </div>

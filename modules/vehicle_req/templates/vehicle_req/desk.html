@@ -9,8 +9,30 @@
   <a href="?tab=arranged" class="{{ 'on' if tab == 'arranged' }}">Confirmed ({{ arranged|length }})</a>
   <a href="?tab=in_approval" class="{{ 'on' if tab == 'in_approval' }}">In Approval ({{ in_approval|length }})</a>
   <a href="?tab=completed" class="{{ 'on' if tab == 'completed' }}">Completed ({{ completed|length }})</a>
+  <a href="?tab=drivers" class="{{ 'on' if tab == 'drivers' }}">Driver Ratings ({{ driver_ratings|default([])|length }})</a>
 </nav>
 
+{% if tab == 'drivers' %}
+<section class="card">
+  <div class="tbl-wrap"><table class="tbl compact">
+    <thead><tr><th>Source</th><th>Driver Name</th><th>Contact No.</th><th>Vendor / Vehicle</th><th>Trips Rated</th><th>Average Rating</th></tr></thead>
+    <tbody>
+    {% for d in driver_ratings|default([]) %}
+      <tr>
+        <td><span class="badge {{ 'b-approved' if d.vehicle_source == 'company' else 'b-returned' }}">{{ 'Company' if d.vehicle_source == 'company' else 'Hired' }}</span></td>
+        <td><b>{{ d.driver_name }}</b></td>
+        <td>{{ d.driver_phone or '-' }}</td>
+        <td>{{ d.vendor_name or '-' }}{% if d.vehicle_no %} · {{ d.vehicle_no }}{% endif %}</td>
+        <td>{{ d.total_ratings }}</td>
+        <td><span class="badge {{ 'b-rejected' if d.avg_rating < 3 else 'b-approved' }}">{{ '%.2f'|format(d.avg_rating) }} / 5 ★</span></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="empty">No driver ratings recorded yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% else %}
 {% set list_map = {'to_arrange': to_arrange, 'pending_ah': pending_ah, 'arranged': arranged, 'in_approval': in_approval, 'completed': completed} %}
 {% set items = list_map.get(tab, to_arrange) %}
 
@@ -22,11 +44,15 @@
       <tr>
         <td class="mono"><a href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td>
         <td>{{ r.request_type }}</td>
-        <td>{{ r.requestor_name }}<div class="small muted">{{ r.department or '' }}</div></td>
+        {% set rt = ratings_map.get(r.applicant_id) if ratings_map is defined else none %}
+        <td>{{ r.requestor_name }}
+          {% if rt %}<span class="badge {{ 'b-rejected' if rt.rating_label == 'Low' else 'b-approved' }}" style="font-size:10px;padding:1px 6px;margin-left:4px">{{ rt.rating_label }} ({{ rt.rating_score }}/5)</span>{% endif %}
+          <div class="small muted">{{ r.department or '' }}</div>
+        </td>
         <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>
         <td>{{ r.pickup_location }} &rarr; {{ r.destination }}</td>
         <td>{{ 'Yes' if r.return_required else 'No' }}</td>
-        <td class="small">{{ r.vehicle_no or '-' }}{% if r.duty_slip_no %}<br>Slip: {{ r.duty_slip_no }}{% endif %}</td>
+        <td class="small">{{ r.vehicle_no or '-' }}{% if r.duty_slip_no %}<br>Slip: {{ r.duty_slip_no }}{% endif %}{% if r.rated_at %}<br><span class="badge b-approved" style="font-size:10px">Admin {{ r.admin_rating }}/5 · Driver {{ r.driver_rating }}/5</span>{% endif %}</td>
         <td class="right nowrap">
           {% if r.status in ('approved', 'arranged_pending', 'arranged') %}
             <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.arrange', req_id=r.id) }}">{{ 'Edit' if r.arranged_at else 'Allocate' }}</a>
@@ -40,6 +66,7 @@
     </tbody>
   </table></div>
 </section>
+{% endif %}
 
 <section class="card" style="margin-top:16px">
   <div class="card-head">

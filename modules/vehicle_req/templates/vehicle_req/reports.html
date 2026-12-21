@@ -23,12 +23,15 @@
     <tr>
       <td class="mono"><a href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td>
       <td>{{ r.request_type }}</td>
-      <td>{{ r.requestor_name }} ({{ r.employee_code }})</td>
+      {% set rt = ratings_map.get(r.applicant_id) if ratings_map is defined else none %}
+      <td>{{ r.requestor_name }} ({{ r.employee_code }})
+        <div class="small"><span class="badge {{ 'b-rejected' if rt and rt.rating_label == 'Low' else 'b-approved' }}">{{ rt.rating_label if rt else 'Good' }} ({{ rt.rating_score if rt else 5 }}/5)</span></div>
+      </td>
       <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>
       <td>{{ r.pickup_location }} &rarr; {{ r.destination }}</td>
       <td><span class="badge {{ r.status_badge }}">{{ r.status_label }}</span></td>
       <td>{{ r.vehicle_no or '-' }}</td>
-      <td>{{ r.driver_name or '-' }}</td>
+      <td>{{ r.driver_name or '-' }}{% if r.rated_at %}<div class="small"><span class="badge b-approved">Driver {{ r.driver_rating }}/5 · Admin {{ r.admin_rating }}/5</span></div>{% endif %}</td>
       <td>{{ r.duty_slip_no or '-' }}</td>
       <td>{{ r.cost_account }}{% if r.personal_charge %} (Rs. {{ r.personal_charge }}){% endif %}</td>
     </tr>

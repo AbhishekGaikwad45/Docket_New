@@ -533,18 +533,12 @@ def app_config(code):
         guest_houses = gh_q.order_by(GuestHouse.name).all()
         hotels = h_q.order_by(Hotel.name).all()
 
-    nodes_q = ApprovalNode.query.filter_by(app_code=code)
-    if curr_site_id:
-        nodes_q = nodes_q.filter_by(site_id=curr_site_id)
-    nodes = nodes_q.order_by(ApprovalNode.position, ApprovalNode.id).all()
+    nodes = _app_chart_nodes(code, curr_site_id)
     inherited_chart_app = None
     if not nodes and getattr(app, "chart_fallback_app", None):
         inherited_chart_app = APPS.get(app.chart_fallback_app)
         if inherited_chart_app:
-            fb_q = ApprovalNode.query.filter_by(app_code=inherited_chart_app.code)
-            if curr_site_id:
-                fb_q = fb_q.filter_by(site_id=curr_site_id)
-            nodes = fb_q.order_by(ApprovalNode.position, ApprovalNode.id).all()
+            nodes = _app_chart_nodes(inherited_chart_app.code, curr_site_id)
     preview_emp = _emp_or_none(request.args.get("preview"))
     if preview_emp and not g.user.is_superadmin and curr_site_id and not preview_emp.belongs_to_site(curr_site_id):
         preview_emp = None
@@ -587,14 +581,21 @@ def approval_node_employees(code, node_id):
     curr_site_id = g.get("site_id")
     if curr_site_id and not is_app_enabled_for_site(code, curr_site_id):
         abort(403)
-    node = _node(app, node_id)
+    own_nodes = _app_chart_nodes(code, curr_site_id)
+    node = db.session.get(ApprovalNode, node_id or 0)
+    fallback_code = getattr(app, "chart_fallback_app", None)
+    if not own_nodes and fallback_code:
+        if node is None or node.app_code != fallback_code:
+            abort(404)
+        chart_app_code = fallback_code
+    else:
+        if node is None or node.app_code != code:
+            abort(404)
+        chart_app_code = code
     if curr_site_id and node.site_id and node.site_id != curr_site_id:
         abort(404)
     target_site_id = node.site_id or curr_site_id
-    nodes_q = ApprovalNode.query.filter_by(app_code=code)
-    if target_site_id:
-        nodes_q = nodes_q.filter_by(site_id=target_site_id)
-    nodes = nodes_q.order_by(ApprovalNode.position, ApprovalNode.id).all()
+    nodes = _app_chart_nodes(chart_app_code, target_site_id)
     people_q = Employee.query.filter_by(status="Active")
     if target_site_id:
         people_q = people_q.filter(emp_in_site(target_site_id))
@@ -769,6 +770,51 @@ def _save_emp_access(app):
     return False
 
 
+def _app_chart_nodes(app_code, curr_site_id):
+    q = ApprovalNode.query.filter_by(app_code=app_code)
+    if curr_site_id:
+        q = q.filter_by(site_id=curr_site_id)
+    return q.order_by(ApprovalNode.position, ApprovalNode.id).all()
+
+
+def _materialize_fallback_chart(app, curr_site_id):
+    """Clone fallback app's org chart for this app & site so edits customize it without altering the shared chart."""
+    fallback_code = getattr(app, "chart_fallback_app", None)
+    if not fallback_code or _app_chart_nodes(app.code, curr_site_id):
+        return {}
+    src_nodes = _app_chart_nodes(fallback_code, curr_site_id)
+    if not src_nodes:
+        return {}
+    children_by_parent = {}
+    for n in src_nodes:
+        children_by_parent.setdefault(n.parent_id, []).append(n)
+    src_ids = {n.id for n in src_nodes}
+    queue = [n for n in src_nodes if n.parent_id not in src_ids]
+    id_map = {}
+    with db.session.no_autoflush:
+        while queue:
+            src = queue.pop(0)
+            if src.id in id_map:
+                continue
+            parent_clone = id_map.get(src.parent_id)
+            clone = ApprovalNode(
+                app_code=app.code,
+                site_id=src.site_id if src.site_id is not None else curr_site_id,
+                parent_id=parent_clone.id if parent_clone else None,
+                label=src.label,
+                position=src.position,
+                condition=src.condition,
+                entry_departments=src.entry_departments,
+                entry_all=src.entry_all,
+            )
+            db.session.add(clone)
+            clone.members = list(src.members)
+            db.session.flush()
+            id_map[src.id] = clone
+            queue.extend(children_by_parent.get(src.id, []))
+    return id_map
+
+
 def _node(app, node_id):
     node = db.session.get(ApprovalNode, node_id or 0)
     if node is None or node.app_code != app.code:
@@ -781,8 +827,36 @@ def _save_chart(app):
     f = request.form
     action = f.get("action")
     curr_site_id = g.get("site_id")
+    fallback_code = getattr(app, "chart_fallback_app", None)
+    cloned_map = {}
+    if fallback_code and not _app_chart_nodes(app.code, curr_site_id):
+        cloned_map = _materialize_fallback_chart(app, curr_site_id)
+
+    def _resolve_id(raw_id):
+        if raw_id and raw_id in cloned_map:
+            return cloned_map[raw_id].id
+        return raw_id
+
+    def _get_chart_node(raw_id):
+        resolved = _resolve_id(raw_id)
+        node = db.session.get(ApprovalNode, resolved or 0)
+        if node is None:
+            abort(404)
+        if node.app_code != app.code:
+            if fallback_code and node.app_code == fallback_code:
+                flash("The org chart was updated; please retry on the refreshed chart.", "error")
+                return False
+            abort(404)
+        return node
+
     if action == "add":
-        parent = _node(app, f.get("parent_id", type=int)) if f.get("parent_id") else None
+        raw_parent_id = f.get("parent_id", type=int)
+        if raw_parent_id:
+            parent = _get_chart_node(raw_parent_id)
+            if parent is False:
+                return False
+        else:
+            parent = None
         target_site_id = parent.site_id if parent else curr_site_id
         if parent:
             siblings = parent.children
@@ -795,7 +869,9 @@ def _save_chart(app):
                                     label=f.get("label", "").strip() or "New level",
                                     position=len(siblings)))
         return None
-    node = _node(app, f.get("node_id", type=int))
+    node = _get_chart_node(f.get("node_id", type=int))
+    if node is False:
+        return False
     if curr_site_id and node.site_id and node.site_id != curr_site_id:
         abort(403)
     if action == "update":
@@ -804,7 +880,13 @@ def _save_chart(app):
         node.condition = ",".join(conds)
         node.entry_departments = "\n".join(d for d in f.getlist("entry_departments") if d)
         node.entry_all = f.get("entry_all") == "1"
-        new_parent = _node(app, f.get("parent_id", type=int)) if f.get("parent_id") else None
+        raw_new_parent_id = f.get("parent_id", type=int)
+        if raw_new_parent_id:
+            new_parent = _get_chart_node(raw_new_parent_id)
+            if new_parent is False:
+                return False
+        else:
+            new_parent = None
         if new_parent and curr_site_id and new_parent.site_id and new_parent.site_id != curr_site_id:
             abort(403)
         probe = new_parent
@@ -856,11 +938,15 @@ def _save_settings(app):
         if spec["type"] in ("bool", "checkbox"):
             value = raw == "1"
         elif spec["type"] == "int":
-            try:
-                value = int(raw)
-            except (TypeError, ValueError):
-                flash(f"{spec['label']}: enter a whole number.", "error")
-                return False
+            if raw is None:
+                cur_val = get_setting(app.code, key, site_id=curr_site_id)
+                value = int(spec["default"] if cur_val is None else cur_val)
+            else:
+                try:
+                    value = int(raw)
+                except (TypeError, ValueError):
+                    flash(f"{spec['label']}: enter a whole number.", "error")
+                    return False
         elif spec["type"] == "choice":
             value = raw if raw in spec["choices"] else spec["default"]
         else:

@@ -174,6 +174,8 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     assert "Rohan Desai" in t_html  # Admin Head from shared Guest Requisition org chart
 
     # 4. Personal request skips org chart approval (goes directly to Admin Desk) & enforces declaration
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Single Trip", "amount": "700"}).status_code == 302
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Round Trip", "amount": "1400"}).status_code == 302
     bad_pers = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=6, request_type="Personal", trip_kind="Round Trip",
         return_time="18:00",
@@ -190,7 +192,7 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     vr_pers = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
     assert vr_pers.personal_charge == 1400
     assert vr_pers.cost_account == "Employee Account"
-    assert vr_pers.destination == "Ratnagiri"
+    assert vr_pers.destination == "Ratnagiri Railway Station (Ratnagiri)"
     assert vr_pers.status == "approved"  # goes directly to Admin Desk, skipping approval org chart
     assert any("waiting for allocation in Admin Desk" in m["subject"] for m in sent_emails)
 
@@ -415,6 +417,8 @@ def test_superadmin_site_module_checkboxes_and_per_site_purposes(app):
 def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     """Personal travel supports Self/Family, omits purpose requirement, and removes journey tariff dropdown."""
     c = app.test_client()
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Single Trip", "amount": "700"}).status_code == 302
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Round Trip", "amount": "1400"}).status_code == 302
 
     form_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
     assert "Cost Responsibility (Official Duty)" not in form_html
@@ -422,8 +426,8 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert 'id="personal_tariff_display"' in form_html
     assert "Single Trip (Pickup or Drop only) - Rs. 700/-" in form_html
     assert 'name="trip_kind"' in form_html
-    assert "Round Trip (Ratnagiri · Same Date)" in form_html
-    assert "Return (Different Date · Pickup &amp; Drop)" in form_html
+    assert "Round Trip (Same Date)" in form_html
+    assert '<label for="trip_return">Pickup &amp; Drop</label>' in form_html
     assert 'name="return_date"' in form_html
     assert 'name="return_time"' in form_html
     assert 'name="return_pickup_location"' in form_html
@@ -432,6 +436,9 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert 'name="transit_details"' in form_html
     assert 'name="return_transit_details"' in form_html
     assert 'name="personal_for"' in form_html
+    assert "Someone Else" in form_html
+    assert "sessionStorage.getItem(VR_REQ_TYPE_KEY)" in form_html
+    assert "Family Member Name" not in form_html
     assert 'name="family_member_name"' in form_html
     assert 'name="family_contact_no"' in form_html
 
@@ -460,7 +467,10 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert "Purpose of Travel" not in view_self
     assert "Personal · Self" in view_self
 
-    # Personal -> Round Trip (same date): pickup comes from master, drop is Ratnagiri, ignores custom destination/transit
+    # Personal -> Round Trip (same date) using Round Trip Destinations master: pickup comes from location master, drop comes from RT master
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/round-trip-destinations", data={
+        "name": "Chiplun",
+    }).status_code == 302
     rt_payload = _vr_payload(
         days_ahead=4, request_type="Personal", personal_for="Self",
         trip_kind="Round Trip", return_time="18:30",
@@ -474,8 +484,8 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert vr_rt.trip_kind == "Round Trip"
     assert vr_rt.status == "approved"
     assert vr_rt.pickup_location == "SS1 Gate (Jaigarh)"
-    assert vr_rt.destination == "Ratnagiri"
-    assert vr_rt.return_pickup_location == "Ratnagiri"
+    assert vr_rt.destination == "Chiplun"
+    assert vr_rt.return_pickup_location == "Chiplun"
     assert vr_rt.return_destination == "SS1 Gate (Jaigarh)"
     assert vr_rt.transit_details is None
     assert vr_rt.return_transit_details is None
@@ -496,11 +506,11 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert bad_urg.status_code == 200
     assert "emergency override is not available for Personal use" in bad_urg.get_data(as_text=True)
 
-    # Personal -> Family & Return (different date): requires family details, return fields, and keeps optional transit details
+    # Personal -> Someone Else & Return (different date): requires name & contact no., return fields, and keeps optional transit details
     same_date = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
     diff_date = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
     fam_missing = _vr_payload(
-        days_ahead=5, request_type="Personal", personal_for="Family",
+        days_ahead=5, request_type="Personal", personal_for="Someone Else",
         trip_kind="Return", return_date=same_date, return_time="18:00",
         transit_details="Train 10111 Konkan Kanya Exp",
         declaration_accepted="1",
@@ -509,12 +519,12 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     bad_fam = as_user(c, "1007").post("/apps/vehicle_req/new", data=fam_missing)
     assert bad_fam.status_code == 200
     bad_html = bad_fam.get_data(as_text=True)
-    assert "Family member name is required" in bad_html
-    assert "Family member contact number is required" in bad_html
+    assert "Name is required." in bad_html
+    assert "Contact number is required." in bad_html
     assert "Return Date must be a different future date" in bad_html
     assert "Return Pickup Location and Return Drop Location are required" in bad_html
 
-    # Personal -> Family & Return succeeds with family details, return pickup/drop & transit details (Rs. 1400)
+    # Personal -> Someone Else & Return succeeds with name/contact, return pickup/drop & transit details (Rs. 1400)
     fam_ok = dict(
         fam_missing,
         family_member_name="Asha More",
@@ -527,7 +537,7 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert as_user(c, "1007").post("/apps/vehicle_req/new", data=fam_ok, follow_redirects=False).status_code == 302
     vr_fam = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
     assert vr_fam.status == "approved"
-    assert vr_fam.personal_for == "Family"
+    assert vr_fam.personal_for == "Someone Else"
     assert vr_fam.trip_kind == "Return"
     assert vr_fam.return_at.strftime("%Y-%m-%d") == diff_date
     assert vr_fam.family_member_name == "Asha More"
@@ -722,24 +732,19 @@ def test_superadmin_site_wise_vehicle_request_types(app):
     assert "Official requests are not enabled for this site." in bad_dhr_off.get_data(as_text=True)
 
 
-def test_round_trip_ratnagiri_only_for_jaigarh(app):
-    """Round Trip destination is fixed to Ratnagiri only on Jaigarh; other sites use a blank normal dropdown."""
+def test_site_declaration_setting_rate_master_and_round_trip_dest_master(app):
+    """Per-site declaration setting, Single/Round Trip Rate master, and Round Trip Destination master work without hardcoding."""
     c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+    site_dhr = Site.query.filter_by(code="5130").one()
 
-    # Jaigarh (5110) keeps Ratnagiri for Round Trip
-    jgd_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
-    assert "Round Trip (Ratnagiri · Same Date)" in jgd_html
-    assert 'id="round_trip_dest_wrap"' in jgd_html
-    assert "const IS_JAIGARH_SITE = true;" in jgd_html
-
-    # Dharamtar (5130) does NOT show Ratnagiri and keeps destination blank with normal dropdown
+    # 1. Without any Round Trip Destination master on Dharamtar (5130), Round Trip uses blank normal dropdown
     dhr_html = as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
     assert "Round Trip (Same Date)" in dhr_html
-    assert "Round Trip (Ratnagiri" not in dhr_html
+    assert "Ratnagiri" not in dhr_html
     assert 'id="round_trip_dest_wrap"' not in dhr_html
-    assert "const IS_JAIGARH_SITE = false;" in dhr_html
+    assert "const HAS_RT_DEST_MASTER = false;" in dhr_html
 
-    # On Dharamtar, Round Trip with blank destination is rejected
     bad_dhr = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=4, request_type="Official", trip_kind="Round Trip",
         return_time="18:00", pickup_location="Dharamtar Plant", destination="",
@@ -747,22 +752,543 @@ def test_round_trip_ratnagiri_only_for_jaigarh(app):
     assert bad_dhr.status_code == 200
     assert "Pickup Location and Destination are required." in bad_dhr.get_data(as_text=True)
 
-    # On Dharamtar, Round Trip with selected destination saves that destination and sets return pickup to it
+    # 2. Admin adds Round Trip Destinations in Round Trip Destinations master on Dharamtar
+    c_admin = app.test_client()
+    assert c_admin.post("/login/password", data={"username": "admin", "password": "admin123"}).status_code == 302
+    assert c_admin.post(f"/switch-site/{site_dhr.id}").status_code == 302
+    assert c_admin.post("/apps/vehicle_req/masters/round-trip-destinations", data={
+        "name": "Panvel", "ticket_required": "0",
+    }).status_code == 302
+    assert c_admin.post("/apps/vehicle_req/masters/round-trip-destinations", data={
+        "name": "Mumbai Airport", "ticket_required": "1",
+    }).status_code == 302
+
+    # Master destinations reflect in Round Trip destination dropdown on Dharamtar (and NOT on Jaigarh)
+    dhr_rt_html = as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert 'id="round_trip_destination"' in dhr_rt_html
+    assert '<option value="Panvel"' in dhr_rt_html
+    assert '<option value="Mumbai Airport"' in dhr_rt_html
+    jgd_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert '<option value="Panvel"' not in jgd_html
+
+    # Submitting Round Trip with >1 master destinations without selecting one fails; selecting "Panvel" succeeds
+    bad_rt_empty = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=4, request_type="Official", trip_kind="Round Trip",
+        return_time="18:00", pickup_location="Dharamtar Plant", destination="",
+    ))
+    assert bad_rt_empty.status_code == 200
+    assert "Please select a Round Trip Destination." in bad_rt_empty.get_data(as_text=True)
+
     ok_dhr = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=4, request_type="Official", trip_kind="Round Trip",
-        return_time="18:00", pickup_location="Dharamtar Plant", destination="Panvel Station",
+        return_time="18:00", pickup_location="Dharamtar Plant", round_trip_destination="Panvel",
     ), follow_redirects=False)
     assert ok_dhr.status_code == 302
     vr_dhr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
-    assert vr_dhr.trip_kind == "Round Trip"
-    assert vr_dhr.pickup_location == "Dharamtar Plant"
-    assert vr_dhr.destination == "Panvel Station"
-    assert vr_dhr.return_pickup_location == "Panvel Station"
+    assert vr_dhr.destination == "Panvel"
+    assert vr_dhr.return_pickup_location == "Panvel"
     assert vr_dhr.return_destination == "Dharamtar Plant"
 
-    # Copying/re-opening Dharamtar Round Trip keeps the selected destination in the dropdown input
-    copy_html = as_user(c, "DHR100").get(f"/apps/vehicle_req/new?copy={vr_dhr.id}").get_data(as_text=True)
-    assert 'value="Panvel Station"' in copy_html
+    # Ticket-required Round Trip destination asks for Travel Ticket Yes/No
+    rt_tkt_no = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=5, request_type="Official", trip_kind="Round Trip",
+        return_time="19:00", pickup_location="Dharamtar Plant", round_trip_destination="Mumbai Airport",
+        has_ticket="0",
+    ), follow_redirects=False)
+    assert rt_tkt_no.status_code == 302
+    assert VehicleRequest.query.order_by(VehicleRequest.id.desc()).first().has_ticket is False
+
+    # 3. Before Rate Master is configured, NO default Rs. 700 / Rs. 1400 amount appears in declaration
+    jgd_unconf_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Tariff rates have not been configured in Rate Master yet" in jgd_unconf_html
+    assert "Rate not configured" in jgd_unconf_html
+    assert "Rs. 700" not in jgd_unconf_html
+    assert "Rs. 1400" not in jgd_unconf_html
+
+    # Separate Rate Master for Single Trip and Round Trip feeds the Declaration & charges on Jaigarh
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={
+        "trip_type": "Single Trip", "amount": "850",
+    }).status_code == 302
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={
+        "trip_type": "Round Trip", "amount": "1650",
+    }).status_code == 302
+
+    jgd_rate_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Rs. 850/-" in jgd_rate_html
+    assert "Rs. 1650/-" in jgd_rate_html
+    assert "Rs. 700" not in jgd_rate_html
+    assert "Rs. 1400" not in jgd_rate_html
+    assert "to Ratnagiri" not in jgd_rate_html
+    assert "Round Trip (Ratnagiri" not in jgd_rate_html
+
+    pers_single = _vr_payload(
+        days_ahead=6, request_type="Personal", personal_for="Self",
+        trip_kind="Single Trip", declaration_accepted="1",
+    )
+    pers_single.pop("purpose", None)
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=pers_single, follow_redirects=False).status_code == 302
+    vr_s = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_s.personal_charge == 850
+    tkt_html = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_s.id}/ticket").get_data(as_text=True)
+    assert "Rs. 850/- Single Trip" in tkt_html
+    assert "Rs. 1650/- Round Trip" in tkt_html
+    assert "Jaigarh ↔ Ratnagiri" not in tkt_html
+
+    # 4. Personal declaration appears automatically without a separate setting on every site
+    settings_html = c_admin.get("/admin/apps/vehicle_req?tab=settings").get_data(as_text=True)
+    assert 'name="show_declaration"' not in settings_html
+    assert c_admin.post(f"/switch-site/{site_dhr.id}").status_code == 302
+    assert 'id="personal_decl_card"' in as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
+    pers_dhr = _vr_payload(
+        days_ahead=7, request_type="Personal", personal_for="Self",
+        trip_kind="Single Trip", pickup_location="Dharamtar Plant", destination="Panvel",
+    )
+    pers_dhr.pop("purpose", None)
+    bad_decl = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=pers_dhr)
+    assert bad_decl.status_code == 200
+    assert "Please accept the Personal Use Tariff Declaration" in bad_decl.get_data(as_text=True)
+    assert c_admin.post(f"/switch-site/{site_jgd.id}").status_code == 302
+    assert 'id="personal_decl_card"' in as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+
+
+def test_vehicle_req_org_chart_edit_and_add_level(app):
+    """Admins can edit, add levels below, and add top levels directly inside Vehicle Requisition's org chart."""
+    from core.models import ApprovalNode
+
+    c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+    site_dhr = Site.query.filter_by(code="5130").one()
+
+    # 1. Shared chart on Jaigarh must be interactive (no pointer-events:none) and employee lookup works
+    cfg_html = as_user(c, "1003").get("/admin/apps/vehicle_req?tab=approvals").get_data(as_text=True)
+    assert "pointer-events:none" not in cfg_html
+    gh_top = ApprovalNode.query.filter_by(app_code="guest_house", site_id=site_jgd.id, parent_id=None).first()
+    assert gh_top is not None
+    assert as_user(c, "1003").get(f"/admin/apps/vehicle_req/approvals/{gh_top.id}/employees").status_code == 200
+
+    # 2. Editing an inherited level clones the shared chart to vehicle_req and updates ONLY vehicle_req
+    orig_label = gh_top.label
+    upd_resp = as_user(c, "1003").post("/admin/apps/vehicle_req?tab=approvals", data={
+        "action": "update",
+        "node_id": str(gh_top.id),
+        "label": "Transport Head",
+        "parent_id": "",
+    }, follow_redirects=False)
+    assert upd_resp.status_code == 302
+    assert db.session.get(ApprovalNode, gh_top.id).label == orig_label
+    vr_nodes = ApprovalNode.query.filter_by(app_code="vehicle_req", site_id=site_jgd.id).all()
+    assert any(n.label == "Transport Head" for n in vr_nodes)
+
+    # 3. Adding a new level directly on an inherited chart (+ Level below on Dharamtar) works cleanly
+    dhr_gh = ApprovalNode(app_code="guest_house", site_id=site_dhr.id, label="Dharamtar Head", position=0)
+    db.session.add(dhr_gh)
+    db.session.commit()
+
+    c_admin = app.test_client()
+    assert c_admin.post("/login/password", data={"username": "admin", "password": "admin123"}).status_code == 302
+    assert c_admin.post(f"/switch-site/{site_dhr.id}").status_code == 302
+    add_below = c_admin.post("/admin/apps/vehicle_req?tab=approvals", data={
+        "action": "add",
+        "parent_id": str(dhr_gh.id),
+        "label": "Fleet Supervisor",
+    }, follow_redirects=False)
+    assert add_below.status_code == 302
+    dhr_vr_nodes = ApprovalNode.query.filter_by(app_code="vehicle_req", site_id=site_dhr.id).all()
+    assert [n.label for n in sorted(dhr_vr_nodes, key=lambda x: x.id)] == ["Dharamtar Head", "Fleet Supervisor"]
+    # Guest House Dharamtar chart stays untouched
+    assert ApprovalNode.query.filter_by(app_code="guest_house", site_id=site_dhr.id).count() == 1
+
+    # 4. Adding a top level also works and preserves existing levels
+    add_top = c_admin.post("/admin/apps/vehicle_req?tab=approvals", data={
+        "action": "add",
+        "label": "Unit Transport Lead",
+    }, follow_redirects=False)
+    assert add_top.status_code == 302
+    dhr_vr_labels = {n.label for n in ApprovalNode.query.filter_by(app_code="vehicle_req", site_id=site_dhr.id).all()}
+    assert {"Dharamtar Head", "Fleet Supervisor", "Unit Transport Lead"} <= dhr_vr_labels
+
+
+def test_personal_approval_setting_routing(app):
+    """Per-site setting personal_require_approval toggles Personal requests between direct-to-desk and org-chart approval."""
+    from core import approvals
+    from core.models import ApprovalNode
+
+    c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+    site_dhr = Site.query.filter_by(code="5130").one()
+
+    # Create a custom Vehicle Requisition approval level on Jaigarh gated by is_personal
+    c_admin = app.test_client()
+    assert c_admin.post("/login/password", data={"username": "admin", "password": "admin123"}).status_code == 302
+    assert c_admin.post(f"/switch-site/{site_jgd.id}").status_code == 302
+
+    # 1. Default: personal_require_approval is OFF -> form shows Direct to Administration Desk and bypasses approval
+    form_default = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Direct to Administration Desk" in form_default
+
+    pers_data = _vr_payload(
+        days_ahead=4, request_type="Personal", personal_for="Self",
+        trip_kind="Single Trip", declaration_accepted="1",
+    )
+    pers_data.pop("purpose", None)
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=pers_data, follow_redirects=False).status_code == 302
+    vr_direct = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_direct.status == "approved"
+    assert approvals.current_task("vehicle_req", vr_direct.id) is None
+
+    # 2. Enable personal_require_approval for Jaigarh (5110) and add an is_personal node
+    assert c_admin.post("/admin/apps/vehicle_req?tab=settings", data={
+        "enabled": "1",
+        "request_prefix": "VR",
+        "min_notice_hours": "24",
+        "allow_official": "1",
+        "allow_personal": "1",
+        "personal_require_approval": "1",
+    }).status_code == 302
+
+    gh_top = ApprovalNode.query.filter_by(app_code="guest_house", site_id=site_jgd.id, parent_id=None).first()
+    assert c_admin.post("/admin/apps/vehicle_req?tab=approvals", data={
+        "action": "update", "node_id": str(gh_top.id), "label": "Admin Head",
+        "condition": "is_personal", "entry_all": "1",
+    }).status_code == 302
+
+    form_appr = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert "Direct to Administration Desk" not in form_appr
+    assert "route through the site approval org chart" in form_appr
+
+    # Personal submission now enters pending org-chart approval
+    pers_data2 = dict(pers_data, days_ahead=6)
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=pers_data2, follow_redirects=False).status_code == 302
+    vr_appr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr_appr.status == "pending"
+    task = approvals.current_task("vehicle_req", vr_appr.id)
+    assert task is not None
+
+    # Approve through each active level -> transitions to approved (awaiting desk allocation)
+    while True:
+        cur_task = approvals.current_task("vehicle_req", vr_appr.id)
+        if not cur_task:
+            break
+        approver_id = cur_task.candidate_ids[0]
+        assert as_user(c, approver_id).post(
+            f"/apps/vehicle_req/requests/{vr_appr.id}/decide",
+            data={"action": "approve"},
+        ).status_code == 302
+    db.session.expire_all()
+    assert db.session.get(VehicleRequest, vr_appr.id).status == "approved"
+
+    # 3. Other sites (Dharamtar 5130) remain unaffected (Direct to Administration Desk)
+    assert "Direct to Administration Desk" in as_user(c, "DHR100").get("/apps/vehicle_req/new").get_data(as_text=True)
+    dhr_pers = _vr_payload(
+        days_ahead=7, request_type="Personal", personal_for="Self",
+        trip_kind="Single Trip", pickup_location="Dharamtar Plant", destination="Panvel",
+        declaration_accepted="1",
+    )
+    dhr_pers.pop("purpose", None)
+    assert as_user(c, "DHR100").post("/apps/vehicle_req/new", data=dhr_pers, follow_redirects=False).status_code == 302
+    assert VehicleRequest.query.order_by(VehicleRequest.id.desc()).first().status == "approved"
+
+
+def test_user_cancel_cutoff_reason_rating_and_configurable_emails(app, monkeypatch):
+    """User cancellation enforces cutoff window, mandatory reason, auto-lowers rating, and emails configured recipients."""
+    from modules.vehicle_req.models import VehicleUserRating
+    import core.notify as core_notify
+    import modules.vehicle_req.views as vr_views
+
+    sent = []
+
+    def fake_send_mail(recipients, subject, plain_body, html_body=None, **_kwargs):
+        rec_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (recipients or [])]
+        sent.append({"recipients": rec_emails, "subject": subject, "plain": plain_body or "", "html": html_body or ""})
+        return True
+
+    monkeypatch.setattr(core_notify, "send_mail", fake_send_mail)
+    monkeypatch.setattr(vr_views, "send_mail", fake_send_mail)
+
+    c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+
+    # Configure cancellation settings on Jaigarh: 48h cutoff, notify Desk + custom Reception email, skip Approvers
+    c_admin = app.test_client()
+    assert c_admin.post("/login/password", data={"username": "admin", "password": "admin123"}).status_code == 302
+    assert c_admin.post(f"/switch-site/{site_jgd.id}").status_code == 302
+    assert c_admin.post("/admin/apps/vehicle_req?tab=settings", data={
+        "enabled": "1",
+        "request_prefix": "VR",
+        "min_notice_hours": "24",
+        "allow_official": "1",
+        "allow_personal": "1",
+        "cancel_cutoff_hours": "48",
+        "cancel_notify_desk": "1",
+        "cancel_extra_emails": "reception@example.com, transportdesk@example.com",
+    }).status_code == 302
+
+    # 1. Request ~30 hours ahead (< 48h cutoff): requestor 1007 CANNOT cancel
+    near_dt = datetime.now() + timedelta(hours=30)
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+        travel_date=near_dt.strftime("%Y-%m-%d"), reporting_time=near_dt.strftime("%H:%M"),
+    ), follow_redirects=False).status_code == 302
+    vr_near = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+
+    near_view = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_near.id}").get_data(as_text=True)
+    assert "Cancellation Not Available" in near_view
+    assert "within 48 hours" in near_view
+
+    blocked_res = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr_near.id}/cancel", data={
+        "reason": "Too late",
+    }, follow_redirects=True)
+    assert "within 48 hours" in blocked_res.get_data(as_text=True)
+    assert db.session.get(VehicleRequest, vr_near.id).status != "cancelled"
+
+    # 2. Request 5 days ahead (> 48h cutoff): blank reason rejected
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(days_ahead=5), follow_redirects=False).status_code == 302
+    vr_far = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+
+    no_reason = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr_far.id}/cancel", data={
+        "reason": "",
+    }, follow_redirects=True)
+    assert "Cancellation reason is required." in no_reason.get_data(as_text=True)
+    assert db.session.get(VehicleRequest, vr_far.id).status != "cancelled"
+
+    # 3. Cancelling with reason outside cutoff succeeds, lowers user rating to Low, and emails configured targets
+    sent.clear()
+    ok_cancel = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr_far.id}/cancel", data={
+        "reason": "Client meeting rescheduled",
+    }, follow_redirects=False)
+    assert ok_cancel.status_code == 302
+    db.session.expire_all()
+    vr_far_db = db.session.get(VehicleRequest, vr_far.id)
+    assert vr_far_db.status == "cancelled"
+    assert vr_far_db.cancel_reason == "Client meeting rescheduled"
+
+    rating = VehicleUserRating.query.filter_by(site_id=site_jgd.id, employee_id="1007").one()
+    assert rating.rating_label == "Low"
+    assert rating.rating_score == 3
+    assert rating.cancel_count == 1
+
+    # UI shows Low rating on request view, my-requests, and reports
+    assert "Low (3/5" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_far.id}").get_data(as_text=True)
+    assert "Low (3/5" in as_user(c, "1007").get("/apps/vehicle_req/my-requests").get_data(as_text=True)
+    assert "Low (3/5)" in as_user(c, "1004").get("/apps/vehicle_req/reports").get_data(as_text=True)
+
+    # Configured cancellation email went to Admin Desk (1004 -> emp1004@example.com) + reception + transportdesk, NOT approvers
+    cancel_mails = [m for m in sent if "Cancelled" in m["subject"]]
+    assert cancel_mails
+    recips = set(cancel_mails[0]["recipients"])
+    assert {"reception@example.com", "transportdesk@example.com"} <= recips
+    desk_emp = db.session.get(Employee, "1004")
+    assert desk_emp.email.lower() in recips
+    # Approver 1006 should NOT receive cancellation email since cancel_notify_approvers was unchecked
+    appr_emp = db.session.get(Employee, "1006")
+    assert appr_emp.email.lower() not in recips
+    assert "Client meeting rescheduled" in cancel_mails[0]["plain"]
+    assert "Low (3/5)" in cancel_mails[0]["plain"]
+
+
+def test_trip_completion_email_rating_and_driver_ratings(app, monkeypatch):
+    """Completing a trip emails rating link to requestor; submitting rates Admin arrangement & Company/Hired drivers."""
+    import re as _re
+    from modules.vehicle_req.models import VehicleDriverRating
+    import core.notify as core_notify
+    import modules.vehicle_req.views as vr_views
+
+    sent = []
+
+    def fake_send_mail(recipients, subject, plain_body, html_body=None, **_kwargs):
+        rec_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (recipients or [])]
+        sent.append({"recipients": rec_emails, "subject": subject, "plain": plain_body or "", "html": html_body or ""})
+        return True
+
+    monkeypatch.setattr(core_notify, "send_mail", fake_send_mail)
+    monkeypatch.setattr(vr_views, "send_mail", fake_send_mail)
+
+    c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+    v1 = Vehicle.query.filter_by(reg_no="MH08AB1234").one()
+
+    # Helper to submit Personal request (goes directly to Admin Desk) + allocate + approve + complete
+    def _book_and_complete(days_ahead, source, driver_name, driver_phone, vendor_name=""):
+        p = _vr_payload(
+            days_ahead=days_ahead, request_type="Personal", personal_for="Self",
+            trip_kind="Single Trip", declaration_accepted="1",
+        )
+        p.pop("purpose", None)
+        assert as_user(c, "1007").post("/apps/vehicle_req/new", data=p, follow_redirects=False).status_code == 302
+        vr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+        arr_data = {
+            "vehicle_source": source,
+            "driver_name": driver_name,
+            "driver_phone": driver_phone,
+            "duty_slip_no": f"DS-{days_ahead}",
+        }
+        if source == "company":
+            arr_data["vehicle_id"] = str(v1.id)
+        else:
+            arr_data["vehicle_no"] = "MH08HI9999"
+            arr_data["vendor_name"] = vendor_name
+        assert as_user(c, "1004").post(f"/apps/vehicle_req/requests/{vr.id}/arrange", data=arr_data).status_code == 302
+        assert as_user(c, "1003").post(
+            f"/apps/vehicle_req/requests/{vr.id}/arrangement-decide", data={"action": "approve"},
+        ).status_code == 302
+        sent.clear()
+        assert as_user(c, "1004").post(f"/apps/vehicle_req/requests/{vr.id}/complete").status_code == 302
+        return db.session.get(VehicleRequest, vr.id)
+
+    # 1. Company vehicle trip completed -> rating email sent to 1007 -> user submits via email token
+    vr1 = _book_and_complete(4, "company", "Ramesh Driver", "9800000001")
+    assert vr1.status == "completed"
+    rate_mails = [m for m in sent if "Rate Trip Arrangement & Driver" in m["subject"]]
+    assert rate_mails
+    assert db.session.get(Employee, "1007").email.lower() in rate_mails[0]["recipients"]
+    assert "arrangement done by Admin Desk" in rate_mails[0]["html"]
+    assert "Ramesh Driver" in rate_mails[0]["plain"]
+    m_url = _re.search(r"(/apps/vehicle_req/feedback/[^\s\"<]+)", rate_mails[0]["plain"])
+    assert m_url is not None
+    fb_path = m_url.group(1)
+
+    fb_get = app.test_client().get(fb_path)
+    assert fb_get.status_code == 200
+    assert "Admin Desk Vehicle Arrangement Rating" in fb_get.get_data(as_text=True)
+
+    fb_post = app.test_client().post(fb_path, data={
+        "admin_rating": "5", "driver_rating": "4", "feedback_remarks": "Prompt pickup",
+    })
+    assert fb_post.status_code == 200
+    assert "Thank You for Your Feedback!" in fb_post.get_data(as_text=True)
+    db.session.expire_all()
+    vr1 = db.session.get(VehicleRequest, vr1.id)
+    assert vr1.admin_rating == 5 and vr1.driver_rating == 4
+
+    # Re-opening token link shows already rated without double counting
+    assert "Trip Already Rated" in app.test_client().get(fb_path).get_data(as_text=True)
+
+    # 2. Hired vehicle trip completed -> user submits rating directly in request_view
+    vr2 = _book_and_complete(6, "hired", "Suresh Travels", "9822001122", vendor_name="Konkan Cabs")
+    assert "Rate Admin Desk Arrangement &amp; Driver" in as_user(c, "1007").get(
+        f"/apps/vehicle_req/requests/{vr2.id}"
+    ).get_data(as_text=True)
+    assert as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr2.id}/rate", data={
+        "admin_rating": "4", "driver_rating": "5", "feedback_remarks": "Clean hired cab",
+    }, follow_redirects=False).status_code == 302
+    db.session.expire_all()
+    vr2 = db.session.get(VehicleRequest, vr2.id)
+    assert vr2.admin_rating == 4 and vr2.driver_rating == 5
+
+    # 3. Second trip with same Company driver aggregates average rating (4 + 5) / 2 = 4.5
+    vr3 = _book_and_complete(8, "company", "Ramesh Driver", "9800000001")
+    assert as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr3.id}/rate", data={
+        "admin_rating": "5", "driver_rating": "5",
+    }, follow_redirects=False).status_code == 302
+
+    comp_drv = VehicleDriverRating.query.filter_by(site_id=site_jgd.id, vehicle_source="company", driver_name="Ramesh Driver").one()
+    hired_drv = VehicleDriverRating.query.filter_by(site_id=site_jgd.id, vehicle_source="hired", driver_name="Suresh Travels").one()
+    assert comp_drv.total_ratings == 2 and comp_drv.avg_rating == 4.5
+    assert hired_drv.total_ratings == 1 and hired_drv.avg_rating == 5.0
+
+    # UI visibility: Desk -> Driver Ratings tab, arrange dropdown, and CSV reports
+    desk_drivers_html = as_user(c, "1004").get("/apps/vehicle_req/desk?tab=drivers").get_data(as_text=True)
+    assert "Ramesh Driver" in desk_drivers_html and "4.50 / 5" in desk_drivers_html
+    assert "Suresh Travels" in desk_drivers_html and "5.00 / 5" in desk_drivers_html and "Hired" in desk_drivers_html
+    csv_text = as_user(c, "1004").get("/apps/vehicle_req/reports?format=csv").get_data(as_text=True)
+    assert "Admin Rating,Driver Rating" in csv_text
+    assert "5/5,4/5" in csv_text
+
+
+def test_requestor_can_complete_and_rate_after_trip_starts(app, monkeypatch):
+    """Employee can mark a confirmed trip completed & rate driver/arrangement once travel time arrives."""
+    import re as _re
+    from modules.vehicle_req.models import VehicleDriverRating
+    import core.notify as core_notify
+    import modules.vehicle_req.views as vr_views
+
+    sent = []
+
+    def fake_send_mail(recipients, subject, plain_body, html_body=None, **_kwargs):
+        rec_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (recipients or [])]
+        sent.append({"recipients": rec_emails, "subject": subject, "plain": plain_body or "", "html": html_body or ""})
+        return True
+
+    monkeypatch.setattr(core_notify, "send_mail", fake_send_mail)
+    monkeypatch.setattr(vr_views, "send_mail", fake_send_mail)
+
+    c = app.test_client()
+    site_jgd = Site.query.filter_by(code="5110").one()
+    v1 = Vehicle.query.filter_by(reg_no="MH08AB1234").one()
+
+    # 1. Future confirmed trip (days_ahead=5): employee CANNOT complete/rate before travel time
+    p = _vr_payload(
+        days_ahead=5, request_type="Personal", personal_for="Self",
+        trip_kind="Single Trip", declaration_accepted="1",
+    )
+    p.pop("purpose", None)
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=p, follow_redirects=False).status_code == 302
+    vr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert as_user(c, "1004").post(f"/apps/vehicle_req/requests/{vr.id}/arrange", data={
+        "vehicle_source": "company", "vehicle_id": str(v1.id),
+        "driver_name": "Mahesh Driver", "driver_phone": "9811112222", "duty_slip_no": "DS-OPT1",
+    }).status_code == 302
+    sent.clear()
+    assert as_user(c, "1003").post(
+        f"/apps/vehicle_req/requests/{vr.id}/arrangement-decide", data={"action": "approve"},
+    ).status_code == 302
+
+    # Confirmation email includes the Trip Completed / Rating link
+    conf_mails = [m for m in sent if "Vehicle Confirmed" in m["subject"]]
+    assert conf_mails
+    assert "Trip Completed" in conf_mails[0]["html"]
+    fb_match = _re.search(r"(/apps/vehicle_req/feedback/[^\s\"<]+)", conf_mails[0]["plain"])
+    assert fb_match is not None
+    fb_path = fb_match.group(1)
+
+    # Before travel starts, both direct POST /rate and feedback link block completion
+    future_rate = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{vr.id}/rate", data={
+        "admin_rating": "5", "driver_rating": "5",
+    }, follow_redirects=True)
+    assert "once the scheduled travel time has arrived" in future_rate.get_data(as_text=True)
+    assert db.session.get(VehicleRequest, vr.id).status == "arranged"
+    assert "has not started yet" in app.test_client().get(fb_path).get_data(as_text=True)
+
+    # 2. Once travel time has passed, My Requests + Request View show Complete & Rate, and feedback/rate completes the trip
+    vr_db = db.session.get(VehicleRequest, vr.id)
+    past_dt = datetime.now() - timedelta(hours=2)
+    vr_db.travel_date = past_dt.date()
+    vr_db.reporting_time = past_dt.time()
+    vr_db.vehicle_reporting_time = past_dt.time()
+    db.session.commit()
+
+    from core.models import Notification
+    my_req_html = as_user(c, "1007").get("/apps/vehicle_req/my-requests").get_data(as_text=True)
+    assert "Complete &amp; Rate" in my_req_html
+    assert "Please Rate Your Ride" in my_req_html
+    assert "this will help us improve" in my_req_html
+    assert "Rate Now" in my_req_html
+    dash_html = as_user(c, "1007").get("/apps/vehicle_req/dashboard").get_data(as_text=True)
+    assert "Please Rate Your Ride" in dash_html
+    assert Notification.query.filter_by(employee_id="1007", app_code="vehicle_req", ref_id=vr.id).filter(
+        Notification.title.ilike("%rate%")
+    ).count() == 1
+    assert "Confirm Trip Completed &amp; Submit Rating" in as_user(c, "1007").get(
+        f"/apps/vehicle_req/requests/{vr.id}"
+    ).get_data(as_text=True)
+
+    # Submitting via email feedback link marks trip completed & records driver rating
+    fb_done = app.test_client().post(fb_path, data={
+        "admin_rating": "5", "driver_rating": "4", "feedback_remarks": "Smooth drive",
+    })
+    assert fb_done.status_code == 200
+    assert "Thank You for Your Feedback!" in fb_done.get_data(as_text=True)
+    db.session.expire_all()
+    vr_after = db.session.get(VehicleRequest, vr.id)
+    assert vr_after.status == "completed"
+    assert vr_after.completed_at is not None
+    assert vr_after.admin_rating == 5 and vr_after.driver_rating == 4
+    drv = VehicleDriverRating.query.filter_by(site_id=site_jgd.id, vehicle_source="company", driver_name="Mahesh Driver").one()
+    assert drv.avg_rating == 4.0 and drv.total_ratings == 1
+
+
+
+
+
 
 
 

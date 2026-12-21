@@ -62,16 +62,22 @@
     <h2>1. Requestor Particulars</h2>
     <dl class="kv">
       <dt>Requisition No.</dt><dd class="mono">{{ req.req_no }}</dd>
-      <dt>Request Type</dt><dd>{{ req.request_type }}{% if req.request_type == 'Personal' %} · {{ req.personal_for or 'Self' }}{% endif %}</dd>
-      {% if req.request_type == 'Personal' and req.personal_for == 'Family' %}
-        <dt>Family Member</dt><dd>{{ req.family_member_name or '-' }} · {{ req.family_contact_no or '-' }}</dd>
+      <dt>Request Type</dt><dd>{{ req.request_type }}{% if req.request_type == 'Personal' %} · {{ 'Someone Else' if req.personal_for in ('Someone Else', 'Family') else (req.personal_for or 'Self') }}{% endif %}</dd>
+      {% if req.request_type == 'Personal' and req.personal_for in ('Someone Else', 'Family') %}
+        <dt>Name &amp; Contact No.</dt><dd>{{ req.family_member_name or '-' }} · {{ req.family_contact_no or '-' }}</dd>
       {% endif %}
       <dt>Vehicle Required On</dt><dd>{{ req.required_on.strftime('%d %b %Y') }}</dd>
       <dt>Requestor</dt><dd>{{ req.requestor_name }} ({{ req.employee_code }})</dd>
+      {% if req_rating is defined and req_rating %}
+        <dt>User Rating</dt><dd><span class="badge {{ 'b-rejected' if req_rating.rating_label == 'Low' else 'b-approved' }}">{{ req_rating.rating_label }} ({{ req_rating.rating_score }}/5{% if req_rating.cancel_count %} · {{ req_rating.cancel_count }} cancelled{% endif %})</span></dd>
+      {% endif %}
+      {% if req.status == 'cancelled' %}
+        <dt>Cancellation Reason</dt><dd>{{ req.cancel_reason or '-' }}</dd>
+      {% endif %}
       <dt>Department</dt><dd>{{ req.department or '-' }}</dd>
       <dt>Designation</dt><dd>{{ req.designation or '-' }}</dd>
       <dt>Contact Number</dt><dd>{{ req.contact_no or '-' }}</dd>
-      <dt>Cost Responsibility</dt><dd>{{ req.cost_account }}{% if req.cost_center %} · Cost Center: {{ req.cost_center }}{% endif %}{% if req.personal_charge %} · Rs. {{ req.personal_charge }}/- ({{ req.personal_trip_kind }}){% endif %}</dd>
+      <dt>Cost Responsibility</dt><dd>{{ req.cost_account }}{% if req.cost_center %} · Cost Center: {{ req.cost_center }}{% endif %}{% if req.personal_charge is not none %} · Rs. {{ req.personal_charge }}/- ({{ req.personal_trip_kind if req.personal_trip_kind != 'Return' else 'Pickup & Drop' }}){% endif %}</dd>
     </dl>
   </section>
 
@@ -124,6 +130,57 @@
   {% endif %}
 </section>
 
+{% if req.status == 'completed' or can_requestor_complete %}
+  {% if req.rated_at %}
+  <section class="card" style="margin-top:16px;border-left:4px solid #16a34a">
+    <h2>Trip Feedback &amp; Ratings</h2>
+    <dl class="kv">
+      <dt>Admin Desk Arrangement</dt><dd><b>{{ req.admin_rating }} / 5 ★</b></dd>
+      <dt>Driver Rating ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }})</dt><dd><b>{{ req.driver_rating }} / 5 ★</b> ({{ req.driver_name or req.vendor_name or req.vehicle_no or '-' }})</dd>
+      {% if req.feedback_remarks %}<dt>Comments</dt><dd>{{ req.feedback_remarks }}</dd>{% endif %}
+    </dl>
+  </section>
+  {% elif req.applicant_id == current_user.employee_id %}
+  <section class="card" id="trip_rating_card" style="margin-top:16px;border-left:4px solid #0284c7">
+    <h2>{{ 'Trip Completed? Confirm & Rate Admin Desk Arrangement & Driver' if can_requestor_complete else 'Rate Admin Desk Arrangement & Driver' }}</h2>
+    <p class="help">
+      {% if can_requestor_complete %}
+        Once your drive is finished, submit your ratings below to automatically mark this trip <b>Completed</b> and notify Admin Desk — <b>this will help us improve our service!</b>
+      {% else %}
+        Please share your feedback on the vehicle arrangement and driver — <b>this will help us improve our service!</b>
+      {% endif %}
+    </p>
+    <form method="post" action="{{ url_for('vehicle_req.rate_trip', req_id=req.id) }}" class="stack">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="grid g2">
+        <div class="field">
+          <label class="req">Admin Desk Arrangement Rating</label>
+          <div class="yn" role="radiogroup">
+            {% for n in range(1, 6) %}
+              <input type="radio" id="rv_adm_{{ n }}" name="admin_rating" value="{{ n }}" {{ 'checked' if n == 5 }} required>
+              <label for="rv_adm_{{ n }}">{{ n }} ★</label>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="field">
+          <label class="req">Driver Rating ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }} · {{ req.driver_name or req.vehicle_no or 'Driver' }})</label>
+          <div class="yn" role="radiogroup">
+            {% for n in range(1, 6) %}
+              <input type="radio" id="rv_drv_{{ n }}" name="driver_rating" value="{{ n }}" {{ 'checked' if n == 5 }} required>
+              <label for="rv_drv_{{ n }}">{{ n }} ★</label>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+      <div class="row" style="gap:10px">
+        <input type="text" name="feedback_remarks" placeholder="Optional feedback on arrangement or driver" style="flex:1">
+        <button class="btn btn-primary">{{ 'Confirm Trip Completed & Submit Rating' if can_requestor_complete else 'Submit Rating' }}</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+{% endif %}
+
 <div class="grid g2" style="margin-top:16px">
   <section class="card">
     <h2>Approval Stages</h2>
@@ -148,10 +205,21 @@
 </div>
 
 {% if can_cancel %}
-<form method="post" action="{{ url_for('vehicle_req.cancel', req_id=req.id) }}" class="card row" style="margin-top:16px" onsubmit="return confirm('Cancel this vehicle requisition?')">
-  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-  <input type="text" name="reason" placeholder="Cancellation reason (optional)" style="flex:1">
-  <button class="btn btn-bad">Cancel Requisition</button>
-</form>
+  {% if cancel_blocked %}
+    <div class="flash flash-warning" style="margin-top:16px">
+      <b>Cancellation Not Available:</b> {{ cancel_block_reason }}
+    </div>
+  {% else %}
+    <form method="post" action="{{ url_for('vehicle_req.cancel', req_id=req.id) }}" class="card" style="margin-top:16px" onsubmit="return confirm('Cancel this vehicle requisition? Cancelling will lower your User Rating.')">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="row" style="gap:10px;align-items:center">
+        <input type="text" name="reason" required placeholder="Cancellation reason (required)" style="flex:1">
+        <button class="btn btn-bad">Cancel Requisition</button>
+      </div>
+      <div class="small muted" style="margin-top:6px">
+        A cancellation reason is mandatory{% if cancel_cutoff_hours %} and must be submitted at least <b>{{ cancel_cutoff_hours }} hours</b> before scheduled travel time{% endif %}. Cancelling lowers your User Rating.
+      </div>
+    </form>
+  {% endif %}
 {% endif %}
 {% endblock %}

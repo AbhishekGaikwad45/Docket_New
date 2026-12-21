@@ -32,7 +32,7 @@ from core import approvals
 from core.access import can, holder_emails, holders
 from core.db import db
 from core.mail import send_mail
-from core.models import Activity, ApprovalTask, Employee, log_activity
+from core.models import Activity, ApprovalTask, Employee, Notification, log_activity
 from core.notify import mark_read, notify
 from core.registry import get_setting, is_app_enabled_for_site
 from core.security import permission_required
@@ -61,11 +61,14 @@ def _location_labels(loc):
     return labels
 
 
-def _locations_require_ticket(locations, *chosen_names):
+def _locations_require_ticket(locations, *chosen_names, rt_destinations=()):
     ticket_names = set()
     for loc in locations:
         if getattr(loc, "ticket_required", False):
             ticket_names.update(_location_labels(loc))
+    for rd in rt_destinations:
+        if getattr(rd, "ticket_required", False) and (rd.name or "").strip():
+            ticket_names.add(rd.name.strip().lower())
     return any((name or "").strip().lower() in ticket_names for name in chosen_names if name)
 
 from .models import (
@@ -78,8 +81,12 @@ from .models import (
     TRIP_KINDS,
     VR_ACTIVE_STATUSES,
     VR_BOOKED_STATUSES,
+    RoundTripDestination,
+    VehicleDriverRating,
     VehiclePurpose,
+    VehicleRate,
     VehicleRequest,
+    VehicleUserRating,
     ensure_vr_table_ready,
     person_guest_house_vehicle_conflict,
     vr_vehicle_conflicts,
@@ -96,7 +103,7 @@ def P(*perms):
 @bp.before_request
 def _enforce_allowed_sites():
     ensure_vr_table_ready()
-    if request.endpoint == "vehicle_req.arrangement_email_action":
+    if request.endpoint in ("vehicle_req.arrangement_email_action", "vehicle_req.trip_feedback"):
         return None
     if not g.get("site") or not is_app_enabled_for_site(CODE, g.site_id):
         flash("Vehicle Requisition is not enabled for this site. Super Admin can enable it under Administration -> Sites.", "error")
@@ -159,6 +166,28 @@ def _active_purposes(site_id):
     if site_id:
         q = q.filter(VehiclePurpose.site_id == site_id)
     return q.order_by(VehiclePurpose.name).all()
+
+
+def _active_rt_destinations(site_id):
+    q = RoundTripDestination.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter(RoundTripDestination.site_id == site_id)
+    return q.order_by(RoundTripDestination.name).all()
+
+
+def _site_tariff_rates(site_id):
+    rates = {
+        "Single Trip": None,
+        "Round Trip": None,
+    }
+    q = VehicleRate.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter(VehicleRate.site_id == site_id)
+    for r in q.all():
+        if r.trip_type in rates and r.amount is not None:
+            rates[r.trip_type] = int(r.amount)
+    rates["Return"] = rates["Round Trip"]
+    return rates
 
 
 def _desk_recipients(site_id):
@@ -431,8 +460,13 @@ def _send_confirmation_emails(req):
     base_url = request.host_url.rstrip("/") if request else ""
     ticket_url = f"{base_url}{url_for('vehicle_req.download_ticket', req_id=req.id)}"
     view_url = f"{base_url}{url_for('vehicle_req.request_view', req_id=req.id)}"
+    feedback_url = (
+        f"{base_url}{url_for('vehicle_req.trip_feedback', token=_make_feedback_token(req.id, req.applicant.employee_id))}"
+        if req.applicant else ""
+    )
     html_body = render_template(
-        "vehicle_req/confirmation_mail.html", req=req, ticket_url=ticket_url, view_url=view_url,
+        "vehicle_req/confirmation_mail.html",
+        req=req, ticket_url=ticket_url, view_url=view_url, feedback_url=feedback_url,
     )
     plain = (
         f"Vehicle Requisition Confirmed: {req.req_no}\n\n"
@@ -443,8 +477,9 @@ def _send_confirmation_emails(req):
         f"Vehicle No.: {req.vehicle_no}\n"
         f"Driver: {req.driver_name or '-'} ({req.driver_phone or '-'})\n"
         f"Vendor: {req.vendor_name or '-'} | Duty Slip No.: {req.duty_slip_no or '-'}\n"
-        f"Vehicle Reporting Time: {req.vehicle_reporting_time:%I:%M %p}\n" if req.vehicle_reporting_time else ""
-        f"\nTicket / Duty Slip: {ticket_url}\n"
+        + (f"Vehicle Reporting Time: {req.vehicle_reporting_time:%I:%M %p}\n" if req.vehicle_reporting_time else "")
+        + f"\nTicket / Duty Slip: {ticket_url}\n"
+        + (f"After Trip — Confirm Completed & Rate Driver/Arrangement: {feedback_url}\n" if feedback_url else "")
     )
     subject = f"[One Nest] Vehicle Confirmed: {req.req_no} ({req.vehicle_no})"
 
@@ -468,6 +503,300 @@ def _send_confirmation_emails(req):
             unique_targets.append(item)
     if unique_targets:
         send_mail(unique_targets, subject, plain, html_body=html_body)
+
+
+def _make_feedback_token(req_id, emp_id):
+    s = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "vr-fb-secret"), salt="vr-trip-feedback")
+    return s.dumps({"req_id": req_id, "emp_id": emp_id})
+
+
+def _verify_feedback_token(token, max_age=86400 * 30):
+    s = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "vr-fb-secret"), salt="vr-trip-feedback")
+    try:
+        data = s.loads(token, max_age=max_age)
+    except SignatureExpired:
+        raise ValueError("This trip feedback link has expired.")
+    except BadSignature:
+        raise ValueError("Invalid or corrupted trip feedback link.")
+    req = db.session.get(VehicleRequest, data.get("req_id")) or abort(404)
+    actor = db.session.get(Employee, data.get("emp_id"))
+    if not actor:
+        raise ValueError("User account not found.")
+    return req, actor
+
+
+def _driver_display_name(req):
+    return (
+        (req.driver_name or "").strip()
+        or (f"{req.vendor_name} ({req.vehicle_no or '-'})" if req.vendor_name else (req.vehicle_no or "Assigned Driver"))
+    )
+
+
+def _driver_rating_key(req):
+    src = (req.vehicle_source or "company").strip().lower()
+    name = (req.driver_name or "").strip()
+    phone = re.sub(r"\D", "", req.driver_phone or "")[-10:]
+    fallback = (req.vehicle_no or req.vendor_name or "driver").strip().lower()
+    return f"{src}:{name.lower() or fallback}:{phone}"
+
+
+def _vehicle_driver_rating_map(site_id):
+    q = VehicleDriverRating.query
+    if site_id:
+        q = q.filter(VehicleDriverRating.site_id == site_id)
+    out = {}
+    for d in q.all():
+        clean_p = re.sub(r"\D", "", d.driver_phone or "")[-10:]
+        out[(d.vehicle_source, (d.driver_name or "").strip().lower(), clean_p)] = d
+        out[(d.vehicle_source, (d.driver_name or "").strip().lower(), "")] = d
+    return out
+
+
+def _can_requestor_complete(req):
+    if req.status != "arranged":
+        return False
+    start_t = req.vehicle_reporting_time or req.reporting_time
+    return datetime.now() >= datetime.combine(req.travel_date, start_t)
+
+
+def _record_trip_rating(req, actor, admin_rating, driver_rating, remarks):
+    if req.rated_at is not None:
+        return False
+    completed_by_user = req.status == "arranged"
+    if completed_by_user:
+        req.status = "completed"
+        req.completed_at = datetime.now()
+    req.admin_rating = admin_rating
+    req.driver_rating = driver_rating
+    req.feedback_remarks = (remarks or "").strip() or None
+    req.rated_at = datetime.now()
+
+    key = _driver_rating_key(req)
+    q = VehicleDriverRating.query.filter_by(driver_key=key)
+    if req.site_id:
+        q = q.filter(VehicleDriverRating.site_id == req.site_id)
+    else:
+        q = q.filter(VehicleDriverRating.site_id.is_(None))
+    drv = q.first()
+    if drv is None:
+        drv = VehicleDriverRating(
+            site_id=req.site_id,
+            driver_key=key,
+            vehicle_source=(req.vehicle_source or "company").strip().lower(),
+            driver_name=_driver_display_name(req),
+            total_ratings=0,
+            rating_sum=0,
+            avg_rating=0.0,
+        )
+        db.session.add(drv)
+    drv.driver_name = _driver_display_name(req)
+    drv.driver_phone = req.driver_phone or drv.driver_phone
+    drv.vendor_name = req.vendor_name or drv.vendor_name
+    drv.vehicle_no = req.vehicle_no or drv.vehicle_no
+    drv.total_ratings = (drv.total_ratings or 0) + 1
+    drv.rating_sum = (drv.rating_sum or 0) + driver_rating
+    drv.avg_rating = round(drv.rating_sum / drv.total_ratings, 2)
+    drv.last_rated_at = req.rated_at
+    act_title = (
+        f"Trip completed & rated by requestor (Admin: {admin_rating}/5, Driver: {driver_rating}/5)"
+        if completed_by_user
+        else f"Trip rated (Admin: {admin_rating}/5, Driver: {driver_rating}/5)"
+    )
+    log_activity(CODE, req.id, actor, act_title, req.feedback_remarks or "")
+    if completed_by_user:
+        desk_targets = _desk_recipients(req.site_id)
+        if desk_targets:
+            notify(
+                desk_targets, CODE, req.id,
+                title=f"{req.req_no} trip completed & rated by {req.requestor_name}",
+                url=url_for("vehicle_req.request_view", req_id=req.id),
+                body=f"Admin arrangement: {admin_rating}/5 · Driver ({drv.driver_name}): {driver_rating}/5",
+                email=False,
+            )
+    return True
+
+
+def _send_completion_rating_email(req):
+    if not req.applicant:
+        return
+    base_url = request.host_url.rstrip("/") if request else ""
+    token = _make_feedback_token(req.id, req.applicant.employee_id)
+    feedback_url = f"{base_url}{url_for('vehicle_req.trip_feedback', token=token)}"
+    driver_label = _driver_display_name(req)
+    source_label = "Company Driver" if req.vehicle_source == "company" else "Hired Driver"
+    notify(
+        [req.applicant], CODE, req.id,
+        title=f"Please rate your ride: {req.req_no}",
+        url=url_for("vehicle_req.request_view", req_id=req.id) + "#trip_rating_card",
+        body=f"Your trip {req.req_no} ({req.pickup_location} -> {req.destination}) is completed. Please rate the Admin arrangement and driver {driver_label} — this will help us improve our service.",
+        kind="action",
+        email=False,
+    )
+    if not req.applicant.email:
+        return
+    rows = [
+        ("Requisition No.", req.req_no),
+        ("Route", f"{req.pickup_location} -> {req.destination}"),
+        ("Travel Date & Time", f"{req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}"),
+        ("Vehicle Arranged", f"{req.vehicle_no or '-'} ({req.vendor_name or 'Company Fleet'})"),
+        ("Driver", f"{driver_label} ({source_label})" + (f" · {req.driver_phone}" if req.driver_phone else "")),
+        ("Duty Slip No.", req.duty_slip_no or "-"),
+    ]
+    plain = (
+        f"Dear {req.applicant.name},\n\n"
+        f"Your Vehicle Requisition {req.req_no} has been marked Completed.\n"
+        "Please rate the vehicle arrangement done by Admin Desk and the driver — this will help us improve our service:\n\n"
+        + "\n".join(f"{k}: {v}" for k, v in rows)
+        + f"\n\nSubmit Your Rating: {feedback_url}\n"
+    )
+    rows_html = "".join(
+        f'<tr><td style="border:1px solid #cbd5e1;padding:7px 12px;background:#f8fafc;font-weight:600;width:32%">{k}</td>'
+        f'<td style="border:1px solid #cbd5e1;padding:7px 12px">{v}</td></tr>'
+        for k, v in rows
+    )
+    html_body = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;max-width:600px">'
+        f'<p style="margin:0 0 10px">Dear {req.applicant.name},</p>'
+        f'<p style="margin:0 0 12px">Your Vehicle Requisition <b>{req.req_no}</b> has been marked <b>Completed</b>.</p>'
+        '<p style="margin:0 0 12px">Please share your <b>1 to 5 rating</b> for the <b>vehicle arrangement done by Admin Desk</b> and for the <b>driver</b> — <b>this will help us improve our service</b>:</p>'
+        f'<table style="border-collapse:collapse;width:100%;font-size:13px;margin:10px 0">{rows_html}</table>'
+        f'<p style="margin:18px 0"><a href="{feedback_url}" style="background:#0284c7;color:#fff;padding:11px 22px;text-decoration:none;border-radius:6px;font-weight:700">Rate Arrangement &amp; Driver</a></p>'
+        '</div>'
+    )
+    send_mail([req.applicant], f"[One Nest] Rate Trip Arrangement & Driver: {req.req_no}", plain, html_body=html_body)
+
+
+def _get_user_rating(employee_id, site_id):
+    from types import SimpleNamespace
+    q = VehicleUserRating.query.filter_by(employee_id=employee_id)
+    if site_id:
+        q = q.filter(VehicleUserRating.site_id == site_id)
+    else:
+        q = q.filter(VehicleUserRating.site_id.is_(None))
+    row = q.first()
+    if row is not None:
+        return row
+    return SimpleNamespace(rating_score=5, rating_label="Good", cancel_count=0, last_cancelled_at=None)
+
+
+def _ratings_map(employee_ids, site_id):
+    ids = {e for e in employee_ids if e}
+    if not ids:
+        return {}
+    q = VehicleUserRating.query.filter(VehicleUserRating.employee_id.in_(ids))
+    if site_id:
+        q = q.filter(VehicleUserRating.site_id == site_id)
+    else:
+        q = q.filter(VehicleUserRating.site_id.is_(None))
+    return {r.employee_id: r for r in q.all()}
+
+
+def _mark_user_cancellation_rating(employee_id, site_id):
+    q = VehicleUserRating.query.filter_by(employee_id=employee_id)
+    if site_id:
+        q = q.filter(VehicleUserRating.site_id == site_id)
+    else:
+        q = q.filter(VehicleUserRating.site_id.is_(None))
+    row = q.first()
+    if row is None:
+        row = VehicleUserRating(
+            site_id=site_id,
+            employee_id=employee_id,
+            rating_score=5,
+            rating_label="Good",
+            cancel_count=0,
+        )
+        db.session.add(row)
+    row.cancel_count = (row.cancel_count or 0) + 1
+    row.rating_score = max(1, (row.rating_score if row.rating_score is not None else 5) - 2)
+    row.rating_label = "Low"
+    row.last_cancelled_at = datetime.now()
+    db.session.flush()
+    return row
+
+
+def _cancel_cutoff_info(req, user):
+    raw_cutoff = get_setting(CODE, "cancel_cutoff_hours", site_id=req.site_id)
+    cutoff_hours = max(0, int(4 if raw_cutoff is None else raw_cutoff))
+    if can(user, CODE, "desk") or can(user, CODE, "admin") or user.is_superadmin:
+        return False, None, cutoff_hours
+    travel_dt = datetime.combine(req.travel_date, req.reporting_time)
+    rem_sec = (travel_dt - datetime.now()).total_seconds()
+    if cutoff_hours > 0 and rem_sec < cutoff_hours * 3600:
+        return True, f"Requests cannot be cancelled within {cutoff_hours} hours of scheduled travel time.", cutoff_hours
+    if rem_sec <= 0:
+        return True, "Requests cannot be cancelled after scheduled travel time.", cutoff_hours
+    return False, None, cutoff_hours
+
+
+def _send_cancellation_emails(req, cancelled_by, rating_obj):
+    targets = []
+    if get_setting(CODE, "cancel_notify_desk", site_id=req.site_id):
+        desk_people = _desk_recipients(req.site_id)
+        targets.extend(desk_people)
+        if desk_people:
+            notify(
+                desk_people, CODE, req.id,
+                title=f"{req.req_no} cancelled",
+                url=url_for("vehicle_req.request_view", req_id=req.id),
+                body=f"Cancelled by {cancelled_by.name}. Reason: {req.cancel_reason}",
+                email=False,
+            )
+    if get_setting(CODE, "cancel_notify_approvers", site_id=req.site_id):
+        for t in ApprovalTask.query.filter_by(app_code=CODE, ref_id=req.id).all():
+            targets.extend(t.candidate_people)
+            if t.acted_by:
+                targets.append(t.acted_by)
+        targets.extend(_admin_head_recipients(req.site_id))
+    if get_setting(CODE, "cancel_notify_security", site_id=req.site_id):
+        targets.extend(_security_recipients(req.site_id))
+    if get_setting(CODE, "cancel_notify_vendor", site_id=req.site_id) and req.vendor_email:
+        targets.append(req.vendor_email.strip().lower())
+
+    extra_raw = get_setting(CODE, "cancel_extra_emails", site_id=req.site_id) or ""
+    for part in re.split(r"[,;]+", extra_raw):
+        em = part.strip().lower()
+        if em and "@" in em:
+            targets.append(em)
+
+    seen_emails = set()
+    unique_targets = []
+    for item in targets:
+        em = (item.email if hasattr(item, "email") else str(item or "")).strip().lower()
+        if em and em not in seen_emails:
+            seen_emails.add(em)
+            unique_targets.append(item)
+
+    if not unique_targets:
+        return
+
+    rating_str = f"{rating_obj.rating_label} ({rating_obj.rating_score}/5)"
+    subject = f"[One Nest] Vehicle Requisition Cancelled: {req.req_no}"
+    rows = [
+        ("Requisition No.", req.req_no),
+        ("Request Type", f"{req.request_type} ({req.cost_account})"),
+        ("Requestor", f"{req.requestor_name} ({req.employee_code})"),
+        ("User Rating", rating_str),
+        ("Cancelled By", f"{cancelled_by.name} ({cancelled_by.employee_id})"),
+        ("Cancellation Reason", req.cancel_reason or "-"),
+        ("Travel Date & Time", f"{req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}"),
+        ("Route", f"{req.pickup_location} -> {req.destination}"),
+    ]
+    if req.vehicle_no:
+        rows.append(("Allocated Vehicle", f"{req.vehicle_no} (Duty Slip: {req.duty_slip_no or '-'})"))
+    plain = "\n".join(f"{k}: {v}" for k, v in rows)
+    rows_html = "".join(
+        f'<tr><td style="border:1px solid #cbd5e1;padding:7px 12px;background:#f8fafc;font-weight:600;width:32%">{k}</td>'
+        f'<td style="border:1px solid #cbd5e1;padding:7px 12px">{v}</td></tr>'
+        for k, v in rows
+    )
+    html_body = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;max-width:600px">'
+        f'<p style="margin:0 0 12px">Vehicle Requisition <b>{req.req_no}</b> has been <b style="color:#b91c1c">Cancelled</b>.</p>'
+        f'<table style="border-collapse:collapse;width:100%;font-size:13px;margin:10px 0">{rows_html}</table>'
+        '</div>'
+    )
+    send_mail(unique_targets, subject, plain, html_body=html_body)
 
 
 # ---------------------------------------------------------------- vehicle board helper
@@ -518,6 +847,34 @@ def index():
     return redirect(url_for("vehicle_req.dashboard"))
 
 
+def _pending_rating_context(reqs, user):
+    can_complete_ids = {r.id for r in reqs if _can_requestor_complete(r)}
+    unrated_completed_ids = {r.id for r in reqs if r.status == "completed" and r.rated_at is None}
+    pending_rating_reqs = [r for r in reqs if r.id in can_complete_ids or r.id in unrated_completed_ids]
+    added = False
+    for r in pending_rating_reqs:
+        existing = (
+            Notification.query
+            .filter_by(employee_id=user.employee_id, app_code=CODE, ref_id=r.id, kind="action")
+            .filter(Notification.title.ilike("%rate%"))
+            .first()
+        )
+        if existing is None:
+            driver_label = _driver_display_name(r)
+            notify(
+                [user], CODE, r.id,
+                title=f"Please rate your ride: {r.req_no}",
+                url=url_for("vehicle_req.request_view", req_id=r.id) + "#trip_rating_card",
+                body=f"Please rate the vehicle arrangement and driver ({driver_label}) for {r.req_no} — this will help us improve our service.",
+                kind="action",
+                email=False,
+            )
+            added = True
+    if added:
+        db.session.commit()
+    return can_complete_ids, unrated_completed_ids, pending_rating_reqs
+
+
 @bp.get("/dashboard")
 @P("use")
 def dashboard():
@@ -534,10 +891,13 @@ def dashboard():
     }
     today = date.today()
     dates, vehicle_grid = _combined_vehicle_grid(today, 7, sid)
+    all_mine_for_rate = my_q.filter(VehicleRequest.status.in_(("arranged", "completed")), VehicleRequest.rated_at.is_(None)).order_by(VehicleRequest.id.desc()).all()
+    _, _, pending_rating_reqs = _pending_rating_context(all_mine_for_rate, g.user)
     recent_mine = my_q.order_by(VehicleRequest.id.desc()).limit(6).all()
     return render_template(
         "vehicle_req/dashboard.html",
         stats=stats, dates=dates, vehicle_grid=vehicle_grid, recent_mine=recent_mine,
+        pending_rating_reqs=pending_rating_reqs,
     )
 
 
@@ -564,18 +924,8 @@ def _allowed_request_types(site_id):
     return types
 
 
-def _is_jaigarh_site(site):
-    if not site:
-        return False
-    code = (site.code or "").strip()
-    name = (site.name or "").strip().lower()
-    return code == "5110" or "jaigarh" in name or "jaigad" in name or "jaudg" in name
-
-
 def _form(req_id):
     sid = g.get("site_id")
-    site = g.get("site") or (db.session.get(Site, sid) if sid else None)
-    is_jaigarh = _is_jaigarh_site(site)
     allowed_types = _allowed_request_types(sid)
     if not allowed_types:
         flash("No Vehicle Request types (Official or Personal) are enabled for this site.", "error")
@@ -595,13 +945,24 @@ def _form(req_id):
 
     locations = _active_locations(sid)
     purposes = _active_purposes(sid)
+    rt_destinations = _active_rt_destinations(sid)
+    site_rates = _site_tariff_rates(sid)
+    personal_require_approval = bool(get_setting(CODE, "personal_require_approval", site_id=sid))
     allow_backdated = bool(get_setting(CODE, "allow_backdated", site_id=sid))
     min_notice_hours = int(get_setting(CODE, "min_notice_hours", site_id=sid) or 24)
-    default_type = allowed_types[0]
-    route_chain = approvals.plan(
+    official_chain = approvals.plan(
         CODE, g.user,
-        {"needs_vehicle": True, "is_official": default_type == "Official", "is_personal": default_type == "Personal"},
+        {"needs_vehicle": True, "is_official": True, "is_personal": False},
         site_id=sid,
+    )
+    personal_chain = (
+        approvals.plan(
+            CODE, g.user,
+            {"needs_vehicle": True, "is_official": False, "is_personal": True},
+            site_id=sid,
+        )
+        if personal_require_approval
+        else []
     )
     active_gh_reqs = GuestRequest.query.filter(
         GuestRequest.applicant_id == g.user.employee_id,
@@ -609,13 +970,17 @@ def _form(req_id):
         GuestRequest.status.in_(VR_ACTIVE_STATUSES),
     ).order_by(GuestRequest.id.desc()).all()
 
+    default_type = allowed_types[0]
     form_data = editing or copy_of
     render_form = lambda: render_template(
         "vehicle_req/request_form.html",
         req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
-        chain=route_chain, active_gh_reqs=active_gh_reqs, today=date.today(),
+        chain=official_chain, personal_chain=personal_chain,
+        personal_require_approval=personal_require_approval,
+        active_gh_reqs=active_gh_reqs, today=date.today(),
         min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-        allowed_types=allowed_types, is_jaigarh=is_jaigarh,
+        allowed_types=allowed_types, rt_destinations=rt_destinations,
+        site_rates=site_rates,
     )
 
     if request.method == "POST":
@@ -648,11 +1013,23 @@ def _form(req_id):
             else:
                 trip_kind = "Single Trip"
 
+        rt_dest_error = None
         return_required = trip_kind in ("Round Trip", "Return")
         if trip_kind == "Round Trip":
-            if is_jaigarh:
-                destination = "Ratnagiri"
-                return_pickup_location = "Ratnagiri"
+            if rt_destinations:
+                rt_map = {(rd.name or "").strip().lower(): rd.name for rd in rt_destinations}
+                chosen_rt = (f.get("round_trip_destination") or "").strip()
+                if not chosen_rt:
+                    if len(rt_destinations) == 1:
+                        chosen_rt = rt_destinations[0].name
+                    else:
+                        rt_dest_error = "Please select a Round Trip Destination."
+                elif chosen_rt.lower() in rt_map:
+                    chosen_rt = rt_map[chosen_rt.lower()]
+                else:
+                    rt_dest_error = "Selected Round Trip Destination is not active in Round Trip Destinations master."
+                destination = chosen_rt
+                return_pickup_location = chosen_rt
             else:
                 return_pickup_location = destination
             transit_details = ""
@@ -693,6 +1070,8 @@ def _form(req_id):
         errors = []
         if type_error:
             errors.append(type_error)
+        if rt_dest_error:
+            errors.append(rt_dest_error)
         if req_type != "Personal" and not purpose:
             errors.append("Purpose of Travel is required.")
         if not travel_date or not reporting_time:
@@ -715,7 +1094,8 @@ def _form(req_id):
                 errors.append("Return Pickup Location and Return Drop Location are required for Return.")
 
         ticket_needed = _locations_require_ticket(
-            locations, pickup_location, destination, return_pickup_location, return_destination
+            locations, pickup_location, destination, return_pickup_location, return_destination,
+            rt_destinations=rt_destinations if trip_kind == "Round Trip" else (),
         )
         has_ticket_raw = (f.get("has_ticket") or "").strip()
         uploaded_ticket = request.files.get("ticket_file")
@@ -754,17 +1134,24 @@ def _form(req_id):
                     errors.append("Please enter an Emergency Reason for requests within 24 hours.")
 
         if req_type == "Personal":
+            if personal_for == "Family":
+                personal_for = "Someone Else"
             if personal_for not in PERSONAL_FOR_OPTIONS:
                 personal_for = "Self"
-            if personal_for == "Family":
+            if personal_for == "Someone Else":
                 if not family_member_name:
-                    errors.append("Family member name is required for Personal (Family) travel.")
+                    errors.append("Name is required.")
                 if not family_contact_no:
-                    errors.append("Family member contact number is required for Personal (Family) travel.")
+                    errors.append("Contact number is required.")
             purpose = "Personal"
             personal_trip_kind = trip_kind
             if not declaration_accepted:
-                errors.append("Please accept the Personal Use Tariff Declaration (Rs. 700 / Rs. 1400).")
+                s_rate = site_rates.get("Single Trip")
+                r_rate = site_rates.get("Round Trip")
+                if s_rate is not None and r_rate is not None:
+                    errors.append(f"Please accept the Personal Use Tariff Declaration (Rs. {s_rate} / Rs. {r_rate}).")
+                else:
+                    errors.append("Please accept the Personal Use Tariff Declaration.")
         else:
             personal_for = None
             family_member_name = None
@@ -840,10 +1227,10 @@ def _form(req_id):
             rec.cost_account = "Employee Account"
             rec.cost_center = None
             rec.personal_for = personal_for
-            rec.family_member_name = family_member_name if personal_for == "Family" else None
-            rec.family_contact_no = family_contact_no if personal_for == "Family" else None
+            rec.family_member_name = family_member_name if personal_for == "Someone Else" else None
+            rec.family_contact_no = family_contact_no if personal_for == "Someone Else" else None
             rec.personal_trip_kind = personal_trip_kind
-            rec.personal_charge = PERSONAL_TARIFFS[personal_trip_kind]
+            rec.personal_charge = site_rates[personal_trip_kind]
             rec.declaration_accepted = declaration_accepted
             rec.declaration_signed_name = declaration_signed_name
             rec.declaration_signed_date = declaration_signed_date
@@ -864,7 +1251,7 @@ def _form(req_id):
         db.session.add(rec)
         db.session.flush()
 
-        if req_type == "Personal":
+        if req_type == "Personal" and not personal_require_approval:
             if editing:
                 approvals.cancel(CODE, rec.id)
             rec.status, rec.decided_at = "approved", datetime.now()
@@ -909,7 +1296,16 @@ def my_requests():
     if sid:
         q = q.filter(VehicleRequest.site_id == sid)
     reqs = q.order_by(VehicleRequest.id.desc()).all()
-    return render_template("vehicle_req/my_requests.html", reqs=reqs)
+    my_rating = _get_user_rating(g.user.employee_id, sid)
+    can_complete_ids, unrated_completed_ids, pending_rating_reqs = _pending_rating_context(reqs, g.user)
+    return render_template(
+        "vehicle_req/my_requests.html",
+        reqs=reqs,
+        my_rating=my_rating,
+        can_complete_ids=can_complete_ids,
+        unrated_completed_ids=unrated_completed_ids,
+        pending_rating_reqs=pending_rating_reqs,
+    )
 
 
 @bp.get("/approvals")
@@ -953,13 +1349,28 @@ def request_view(req_id):
         db.session.commit()
     activity = Activity.query.filter_by(app_code=CODE, ref_id=req.id).order_by(Activity.created_at).all()
     is_admin_head = _is_user_admin_head(g.user, req.site_id)
+    can_cancel_role = (
+        req.applicant_id == g.user.employee_id
+        or can(g.user, CODE, "desk")
+        or can(g.user, CODE, "admin")
+        or g.user.is_superadmin
+    ) and req.status not in ("cancelled", "rejected", "completed")
+    cancel_blocked, cancel_block_reason, cancel_cutoff_hours = (
+        _cancel_cutoff_info(req, g.user) if can_cancel_role else (False, None, 0)
+    )
+    req_rating = _get_user_rating(req.applicant_id, req.site_id)
+    can_requestor_complete = (req.applicant_id == g.user.employee_id and _can_requestor_complete(req))
     return render_template(
         "vehicle_req/request_view.html",
         req=req, task=task, timeline=approvals.timeline(CODE, req.id),
         can_decide=bool(task and approvals.can_act(task, g.user)),
         is_desk=can(g.user, CODE, "desk"), is_admin_head=is_admin_head,
-        can_cancel=(req.applicant_id == g.user.employee_id or can(g.user, CODE, "admin"))
-        and req.status not in ("cancelled", "rejected", "completed"),
+        can_cancel=can_cancel_role,
+        cancel_blocked=cancel_blocked,
+        cancel_block_reason=cancel_block_reason,
+        cancel_cutoff_hours=cancel_cutoff_hours,
+        req_rating=req_rating,
+        can_requestor_complete=can_requestor_complete,
         activity=activity,
     )
 
@@ -982,17 +1393,34 @@ def decide(req_id):
 @bp.post("/requests/<int:req_id>/cancel")
 def cancel(req_id):
     req = _get(req_id)
-    if not (req.applicant_id == g.user.employee_id or can(g.user, CODE, "admin") or g.user.is_superadmin):
+    if not (
+        req.applicant_id == g.user.employee_id
+        or can(g.user, CODE, "desk")
+        or can(g.user, CODE, "admin")
+        or g.user.is_superadmin
+    ):
         abort(403)
     if req.status in ("cancelled", "rejected", "completed"):
         flash("This request cannot be cancelled now.", "error")
         return redirect(url_for("vehicle_req.request_view", req_id=req.id))
-    reason = request.form.get("reason", "").strip()
+    blocked, block_msg, _ = _cancel_cutoff_info(req, g.user)
+    if blocked:
+        flash(block_msg, "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    reason = (request.form.get("reason") or "").strip()
+    if not reason:
+        flash("Cancellation reason is required.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
     req.status = "cancelled"
     req.cancelled_at = datetime.now()
-    req.cancel_reason = reason or "Cancelled by requestor"
+    req.cancel_reason = reason
     approvals.cancel(CODE, req.id)
-    log_activity(CODE, req.id, g.user, "Cancelled", req.cancel_reason)
+    if g.user.employee_id == req.applicant_id:
+        rating_obj = _mark_user_cancellation_rating(req.applicant_id, req.site_id)
+    else:
+        rating_obj = _get_user_rating(req.applicant_id, req.site_id)
+    log_activity(CODE, req.id, g.user, "Cancelled", f"{reason} (Rating: {rating_obj.rating_label} {rating_obj.rating_score}/5)")
+    _send_cancellation_emails(req, g.user, rating_obj)
     db.session.commit()
     flash(f"{req.req_no} cancelled.", "success")
     return redirect(url_for("vehicle_req.request_view", req_id=req.id))
@@ -1012,7 +1440,10 @@ def download_ticket(req_id):
         abort(403)
     is_download = request.args.get("download") == "1"
     timeline = approvals.timeline(CODE, req.id)
-    html = render_template("vehicle_req/ticket.html", req=req, timeline=timeline, is_download=is_download)
+    html = render_template(
+        "vehicle_req/ticket.html", req=req, timeline=timeline, is_download=is_download,
+        site_rates=_site_tariff_rates(req.site_id),
+    )
     if is_download:
         resp = make_response(html)
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
@@ -1040,11 +1471,18 @@ def desk():
     days_count = request.args.get("days", 7, type=int) or 7
     days_count = min(max(days_count, 3), 14)
     dates, vehicle_grid = _combined_vehicle_grid(start_date, days_count, sid)
+    all_desk_reqs = to_arrange + pending_ah + arranged + in_approval + completed
+    ratings_map = _ratings_map([r.applicant_id for r in all_desk_reqs], sid)
+    drv_q = VehicleDriverRating.query
+    if sid:
+        drv_q = drv_q.filter(VehicleDriverRating.site_id == sid)
+    driver_ratings = drv_q.order_by(VehicleDriverRating.avg_rating.desc(), VehicleDriverRating.total_ratings.desc()).all()
 
     return render_template(
         "vehicle_req/desk.html",
         tab=tab, to_arrange=to_arrange, pending_ah=pending_ah, arranged=arranged,
-        in_approval=in_approval, completed=completed,
+        in_approval=in_approval, completed=completed, ratings_map=ratings_map,
+        driver_ratings=driver_ratings,
         dates=dates, start_date=start_date, days_count=days_count, vehicle_grid=vehicle_grid,
     )
 
@@ -1142,7 +1580,11 @@ def arrange(req_id):
         if errors:
             for msg in errors:
                 flash(msg, "error")
-            return render_template("vehicle_req/arrange.html", req=req, vehicles=vehicles, occupied_map=occupied_map)
+            return render_template(
+                "vehicle_req/arrange.html", req=req, vehicles=vehicles, occupied_map=occupied_map,
+                req_rating=_get_user_rating(req.applicant_id, req.site_id),
+                driver_rating_map=_vehicle_driver_rating_map(req.site_id),
+            )
 
         req.vehicle_source = v_source
         req.vehicle_id = chosen_vehicle.id if chosen_vehicle else None
@@ -1175,7 +1617,12 @@ def arrange(req_id):
             flash("Vehicle allocation saved, but no Admin Head is configured on this site's Org Chart or permissions.", "warning")
         return redirect(url_for("vehicle_req.request_view", req_id=req.id))
 
-    return render_template("vehicle_req/arrange.html", req=req, vehicles=vehicles, occupied_map=occupied_map)
+    req_rating = _get_user_rating(req.applicant_id, req.site_id)
+    return render_template(
+        "vehicle_req/arrange.html",
+        req=req, vehicles=vehicles, occupied_map=occupied_map, req_rating=req_rating,
+        driver_rating_map=_vehicle_driver_rating_map(req.site_id),
+    )
 
 
 @bp.post("/requests/<int:req_id>/arrangement-decide")
@@ -1282,9 +1729,76 @@ def complete(req_id):
         req.status = "completed"
         req.completed_at = datetime.now()
         log_activity(CODE, req.id, g.user, "Trip marked completed")
+        _send_completion_rating_email(req)
         db.session.commit()
-        flash(f"{req.req_no} marked completed.", "success")
+        flash(f"{req.req_no} marked completed and rating request emailed to {req.requestor_name}.", "success")
     return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.post("/requests/<int:req_id>/rate")
+def rate_trip(req_id):
+    req = _get(req_id)
+    if req.applicant_id != g.user.employee_id:
+        abort(403)
+    if req.status != "completed" and not _can_requestor_complete(req):
+        if req.status == "arranged":
+            flash("You can confirm completion and rate once the scheduled travel time has arrived.", "error")
+        else:
+            flash("Ratings can only be submitted after the trip has started/completed.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    if req.rated_at is not None:
+        flash("You have already submitted a rating for this trip.", "info")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    admin_r = request.form.get("admin_rating", type=int)
+    driver_r = request.form.get("driver_rating", type=int)
+    if not (admin_r and 1 <= admin_r <= 5 and driver_r and 1 <= driver_r <= 5):
+        flash("Please select ratings (1 to 5) for both Admin arrangement and Driver.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    was_arranged = req.status == "arranged"
+    _record_trip_rating(req, g.user, admin_r, driver_r, request.form.get("feedback_remarks"))
+    db.session.commit()
+    flash(
+        "Trip marked completed and ratings saved. Admin Desk has been notified!"
+        if was_arranged
+        else "Thank you! Your ratings for Admin arrangement and Driver have been saved.",
+        "success",
+    )
+    return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+
+
+@bp.route("/feedback/<token>", methods=["GET", "POST"])
+def trip_feedback(token):
+    try:
+        req, actor = _verify_feedback_token(token)
+    except ValueError as exc:
+        return render_template("vehicle_req/feedback.html", error=str(exc)), 400
+
+    session["emp_id"] = actor.employee_id
+    if req.site_id:
+        session["active_site_id"] = req.site_id
+    g.user = actor
+
+    if req.rated_at is not None:
+        return render_template("vehicle_req/feedback.html", req=req, already_rated=True, driver_label=_driver_display_name(req))
+    if req.status != "completed" and not _can_requestor_complete(req):
+        msg = (
+            "Your trip has not started yet. Please use this link after your drive is finished."
+            if req.status == "arranged"
+            else "This booking cannot be rated right now."
+        )
+        return render_template("vehicle_req/feedback.html", req=req, error=msg)
+
+    if request.method == "POST":
+        admin_r = request.form.get("admin_rating", type=int)
+        driver_r = request.form.get("driver_rating", type=int)
+        if not (admin_r and 1 <= admin_r <= 5 and driver_r and 1 <= driver_r <= 5):
+            flash("Please choose a rating from 1 to 5 for both Admin arrangement and Driver.", "error")
+            return render_template("vehicle_req/feedback.html", req=req, driver_label=_driver_display_name(req))
+        _record_trip_rating(req, actor, admin_r, driver_r, request.form.get("feedback_remarks"))
+        db.session.commit()
+        return render_template("vehicle_req/feedback.html", req=req, success=True, driver_label=_driver_display_name(req))
+
+    return render_template("vehicle_req/feedback.html", req=req, driver_label=_driver_display_name(req))
 
 
 @bp.get("/masters")
@@ -1302,6 +1816,16 @@ def masters(kind):
         "vehicles": GH_MASTERS["vehicles"],
         "locations": (gh_loc_model, gh_loc_title, list(gh_loc_fields) + [
             ("ticket_required", "Ticket Required", "bool", False),
+        ]),
+        "round-trip-destinations": (RoundTripDestination, "Round Trip Destinations", [
+            ("name", "Destination", "text", True),
+            ("ticket_required", "Ticket Required", "bool", False),
+            ("remarks", "Remarks", "text", False),
+        ]),
+        "rates": (VehicleRate, "Rate master", [
+            ("trip_type", "Trip Type", ["Single Trip", "Round Trip"], True),
+            ("amount", "Amount (Rs.)", "int", True),
+            ("remarks", "Remarks", "text", False),
         ]),
         "purposes": (VehiclePurpose, "Purpose types", [
             ("name", "Purpose type", "text", True),
@@ -1343,8 +1867,10 @@ def masters(kind):
                     if raw and not raw.isdigit():
                         flash(f"{label} must be a number.", "error")
                         return redirect(url_for("vehicle_req.masters", kind=kind))
-                    raw = int(raw) if raw else None
-                setattr(item, name, raw or None)
+                    raw = int(raw) if raw != "" else None
+                    setattr(item, name, raw)
+                else:
+                    setattr(item, name, raw or None)
             if hasattr(item, "site_id") and not item.site_id and sid:
                 item.site_id = sid
             db.session.add(item)
@@ -1358,7 +1884,7 @@ def masters(kind):
 
     q_items = model.query
     if hasattr(model, "site_id") and sid:
-        if model is VehiclePurpose:
+        if model in (VehiclePurpose, VehicleRate, RoundTripDestination):
             q_items = q_items.filter(model.site_id == sid)
         else:
             q_items = q_items.filter((model.site_id == sid) | (model.site_id.is_(None)))
@@ -1386,21 +1912,27 @@ def reports():
     if req_type in REQUEST_TYPES:
         q = q.filter(VehicleRequest.request_type == req_type)
     rows = q.order_by(VehicleRequest.travel_date.desc(), VehicleRequest.id.desc()).all()
+    ratings_map = _ratings_map([r.applicant_id for r in rows], sid)
 
     if request.args.get("format") == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["Req No", "Type", "Requestor", "Emp ID", "Department", "Travel Date", "Reporting Time",
-                    "Pickup", "Destination", "Return", "Passengers", "Status", "Vehicle No", "Driver", "Duty Slip", "Charge/Account"])
+        w.writerow(["Req No", "Type", "Requestor", "Emp ID", "User Rating", "Department", "Travel Date", "Reporting Time",
+                    "Pickup", "Destination", "Return", "Passengers", "Status", "Vehicle Source", "Vehicle No", "Driver", "Duty Slip",
+                    "Admin Rating", "Driver Rating", "Charge/Account"])
         for r in rows:
+            rt = ratings_map.get(r.applicant_id)
+            rt_str = f"{rt.rating_label} ({rt.rating_score}/5)" if rt else "Good (5/5)"
             w.writerow([
-                r.req_no, r.request_type, r.requestor_name, r.employee_code, r.department,
+                r.req_no, r.request_type, r.requestor_name, r.employee_code, rt_str, r.department,
                 f"{r.travel_date:%Y-%m-%d}", f"{r.reporting_time:%H:%M}", r.pickup_location, r.destination,
                 f"{r.return_at:%Y-%m-%d %H:%M}" if r.return_required and r.return_at else ("Yes" if r.return_required else "No"),
-                r.passenger_count, r.status_label, r.vehicle_no or "", r.driver_name or "", r.duty_slip_no or "",
+                r.passenger_count, r.status_label, r.vehicle_source or "", r.vehicle_no or "", r.driver_name or "", r.duty_slip_no or "",
+                f"{r.admin_rating}/5" if r.admin_rating else "",
+                f"{r.driver_rating}/5" if r.driver_rating else "",
                 f"{r.cost_account} (Rs.{r.personal_charge})" if r.personal_charge else r.cost_account,
             ])
         return Response(buf.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="vehicle_requisitions_{from_d}_{to_d}.csv"'})
 
-    return render_template("vehicle_req/reports.html", rows=rows, from_d=from_d, to_d=to_d, req_type=req_type)
+    return render_template("vehicle_req/reports.html", rows=rows, from_d=from_d, to_d=to_d, req_type=req_type, ratings_map=ratings_map)

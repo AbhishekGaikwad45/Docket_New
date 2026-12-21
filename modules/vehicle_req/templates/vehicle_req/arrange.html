@@ -6,9 +6,10 @@
 <section class="card" style="margin-bottom:14px">
   <div class="grid g3">
     <div><b>Requestor:</b> {{ req.requestor_name }} ({{ req.employee_code }})</div>
-    <div><b>Type:</b> {{ req.request_type }}{% if req.request_type == 'Personal' %} ({{ req.personal_for or 'Self' }}){% endif %} ({{ req.cost_account }})</div>
-    {% if req.request_type == 'Personal' and req.personal_for == 'Family' %}
-    <div><b>Family Member:</b> {{ req.family_member_name or '-' }} ({{ req.family_contact_no or '-' }})</div>
+    {% if req_rating is defined and req_rating %}<div><b>User Rating:</b> <span class="badge {{ 'b-rejected' if req_rating.rating_label == 'Low' else 'b-approved' }}">{{ req_rating.rating_label }} ({{ req_rating.rating_score }}/5)</span></div>{% endif %}
+    <div><b>Type:</b> {{ req.request_type }}{% if req.request_type == 'Personal' %} ({{ 'Someone Else' if req.personal_for in ('Someone Else', 'Family') else (req.personal_for or 'Self') }}){% endif %} ({{ req.cost_account }})</div>
+    {% if req.request_type == 'Personal' and req.personal_for in ('Someone Else', 'Family') %}
+    <div><b>Name &amp; Contact No.:</b> {{ req.family_member_name or '-' }} ({{ req.family_contact_no or '-' }})</div>
     {% endif %}
     <div><b>Travel:</b> {{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</div>
     <div><b>Pickup:</b> {{ req.pickup_location }}</div>
@@ -32,7 +33,11 @@
     <div class="field"><label for="cost_center">Cost Center (Official Use)</label>
       <input type="text" id="cost_center" name="cost_center" value="{{ req.cost_center or '' }}" placeholder="Cost center code"></div>
     {% else %}
-    <div class="field"><label>Applicable Tariff</label><input type="text" value="{{ req.personal_trip_kind or '-' }} · Rs. {{ req.personal_charge or 0 }}/-" readonly></div>
+    {% if req.personal_charge is not none %}
+    <div class="field"><label>Applicable Tariff</label><input type="text" value="{{ (req.personal_trip_kind if req.personal_trip_kind != 'Return' else 'Pickup & Drop') or '-' }} · Rs. {{ req.personal_charge }}/-" readonly></div>
+    {% else %}
+    <div class="field"><label>Applicable Tariff</label><input type="text" value="Not applicable (Declaration disabled for site)" readonly></div>
+    {% endif %}
     {% endif %}
   </div>
 
@@ -53,9 +58,10 @@
         <option value="">-- Select Vehicle --</option>
         {% for v in vehicles %}
           {% set occ = occupied_map.get(v.id) %}
+          {% set drt = driver_rating_map.get(('company', (v.driver_name or '').strip().lower(), '')) if driver_rating_map is defined else none %}
           <option value="{{ v.id }}" data-driver="{{ v.driver_name or '' }}" data-phone="{{ v.driver_phone or '' }}"
                   {{ 'selected' if req.vehicle_id == v.id }}>
-            {{ v.reg_no }} ({{ v.model or v.vehicle_type or 'Vehicle' }}){% if occ %} — [{{ occ }}]{% endif %}
+            {{ v.reg_no }} ({{ v.model or v.vehicle_type or 'Vehicle' }}){% if drt %} · Driver ★ {{ '%.1f'|format(drt.avg_rating) }}/5{% endif %}{% if occ %} — [{{ occ }}]{% endif %}
           </option>
         {% endfor %}
       </select>
