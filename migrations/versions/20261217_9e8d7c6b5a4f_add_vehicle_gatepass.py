@@ -85,20 +85,24 @@ def upgrade():
     if insp.has_table('sites') and insp.has_table('app_grants'):
         sites = conn.execute(sa.text("SELECT id FROM sites WHERE code IN ('5110', '5130')")).fetchall()
         for (sid,) in sites:
-            conn.execute(sa.text(
-                "INSERT INTO app_grants (site_id, app_code, permission, subject_type, subject_value) "
-                "SELECT :sid, 'vehicle_gatepass', 'use', 'all', '' "
-                "WHERE NOT EXISTS ("
-                "  SELECT 1 FROM app_grants WHERE site_id = :sid AND app_code = 'vehicle_gatepass' "
-                "  AND permission = 'use' AND subject_type = 'all' AND subject_value = ''"
-                ")"
-            ), {"sid": sid})
-            if insp.has_table('app_settings'):
+            exists_grant = conn.execute(sa.text(
+                "SELECT 1 FROM app_grants WHERE site_id = :sid AND app_code = 'vehicle_gatepass' "
+                "AND permission = 'use' AND subject_type = 'all' AND subject_value = ''"
+            ), {"sid": sid}).fetchone()
+            if not exists_grant:
                 conn.execute(sa.text(
-                    "INSERT INTO app_settings (app_code, key, value) "
-                    "SELECT 'vehicle_gatepass', :k, 'true' "
-                    "WHERE NOT EXISTS (SELECT 1 FROM app_settings WHERE app_code = 'vehicle_gatepass' AND key = :k)"
-                ), {"k": f"enabled__site_{sid}"})
+                    "INSERT INTO app_grants (site_id, app_code, permission, subject_type, subject_value) "
+                    "VALUES (:sid, 'vehicle_gatepass', 'use', 'all', '')"
+                ), {"sid": sid})
+            if insp.has_table('app_settings'):
+                k = f"enabled__site_{sid}"
+                exists_setting = conn.execute(sa.text(
+                    "SELECT 1 FROM app_settings WHERE app_code = 'vehicle_gatepass' AND key = :k"
+                ), {"k": k}).fetchone()
+                if not exists_setting:
+                    conn.execute(sa.text(
+                        "INSERT INTO app_settings (app_code, key, value) VALUES ('vehicle_gatepass', :k, 'true')"
+                    ), {"k": k})
 
 
 def downgrade():
