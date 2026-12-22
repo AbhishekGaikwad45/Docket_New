@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "vehicle_req/_stars.html" import star_badge %}
 {% block title %}My Vehicle Requests{% endblock %}
 {% block content %}
 {% set heading, active = "My Vehicle Requisitions", "mine" %}{% include "vehicle_req/_nav.html" %}
@@ -15,7 +16,7 @@
 {% if my_rating is defined and my_rating %}
 <div class="row" style="margin-bottom:10px;justify-content:flex-end;gap:8px">
   <span class="small muted">My Rating:</span>
-  <span class="badge {{ 'b-rejected' if my_rating.rating_label == 'Low' else 'b-approved' }}">{{ my_rating.rating_label }} ({{ my_rating.rating_score }}/5{% if my_rating.cancel_count %} · {{ my_rating.cancel_count }} cancelled{% endif %})</span>
+  {{ star_badge(my_rating.rating_score, my_rating.cancel_count) }}
 </div>
 {% endif %}
 <div class="tbl-wrap"><table class="tbl">
@@ -25,20 +26,28 @@
     <tr>
       <td class="mono"><a href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}">{{ r.req_no }}</a></td>
       <td>{{ r.request_type }}</td>
-      <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>
-      <td>{{ r.pickup_location }} &rarr; {{ r.destination }}</td>
+      <td>{{ r.travel_date.strftime('%d %b %Y') if r.travel_date and r.travel_date.year > 1900 else '-' }}{% if r.reporting_time and r.reporting_time.second != 1 %} {{ r.reporting_time.strftime('%I:%M %p') }}{% endif %}</td>
+      <td>{{ (r.pickup_location or '-') }} &rarr; {{ (r.destination or '-') }}</td>
       <td>{{ 'Yes' if r.return_required else 'No' }}</td>
       <td><span class="badge {{ r.status_badge }}">{{ r.status_label }}</span></td>
       <td class="small">{{ r.vehicle_no or '-' }}{% if r.duty_slip_no %} · {{ r.duty_slip_no }}{% endif %}</td>
       <td class="right nowrap">
-        {% if can_complete_ids is defined and r.id in can_complete_ids %}
-          <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Complete &amp; Rate</a>
-        {% elif unrated_completed_ids is defined and r.id in unrated_completed_ids %}
-          <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Rate Ride</a>
-        {% elif r.rated_at %}
-          <span class="badge b-approved" title="Admin {{ r.admin_rating }}/5 · Driver {{ r.driver_rating }}/5">Rated {{ r.driver_rating }}/5 ★</span>
+        {% if r.status == 'draft' %}
+          <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.edit_request', req_id=r.id) }}">Edit &amp; Submit</a>
+          <form method="post" action="{{ url_for('vehicle_req.delete_draft', req_id=r.id) }}" style="display:inline" onsubmit="return confirm('Delete this saved draft?')">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-bad">Delete</button>
+          </form>
+        {% else %}
+          {% if can_complete_ids is defined and r.id in can_complete_ids %}
+            <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Complete &amp; Rate</a>
+          {% elif unrated_completed_ids is defined and r.id in unrated_completed_ids %}
+            <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.request_view', req_id=r.id) }}#trip_rating_card">Rate Ride</a>
+          {% elif r.rated_at %}
+            <span title="Admin {{ r.admin_rating }}/5 · Driver {{ r.driver_rating }}/5">{{ star_badge(r.driver_rating, compact=True) }}</span>
+          {% endif %}
+          <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=r.id, download=1) }}">Ticket</a>
         {% endif %}
-        <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=r.id, download=1) }}">Ticket</a>
       </td>
     </tr>
   {% else %}
@@ -46,4 +55,13 @@
   {% endfor %}
   </tbody>
 </table></div>
+{% endblock %}
+{% block scripts %}
+{% if clear_client_draft %}
+<script>
+try {
+  sessionStorage.removeItem({{ ('vr_form_draft:' ~ (g.site_id or 'global') ~ ':' ~ current_user.employee_id)|tojson }});
+} catch (_) {}
+</script>
+{% endif %}
 {% endblock %}

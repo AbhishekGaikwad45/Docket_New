@@ -1177,7 +1177,7 @@ def test_datetime_picker_assets_served(app):
     """Custom datetime-local picker CSS & JS (commit + auto-close on minute click) are served cleanly."""
     c = app.test_client()
     form_html = as_user(c, "1007").get("/apps/guest_house/requests/new").get_data(as_text=True)
-    assert "app.css?v=20261214_2" in form_html
+    assert "app.css?v=20261222_1" in form_html
     assert "app.js?v=20261219_1" in form_html
     assert "jsw_infrastructure.png" in form_html
     assert form_html.index("jsw_infrastructure.png") < form_html.index("<span>One Nest</span>")

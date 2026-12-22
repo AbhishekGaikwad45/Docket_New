@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "vehicle_req/_stars.html" import star_badge %}
 {% block title %}{{ req.req_no }} · Vehicle Requisition{% endblock %}
 {% block content %}
 {% set heading, active = req.req_no, "mine" %}{% include "vehicle_req/_nav.html" %}
@@ -10,9 +11,17 @@
     {% if req.is_emergency %}<span class="badge b-rejected">Emergency (&lt;24h)</span>{% endif %}
   </div>
   <div class="row">
-    <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id) }}" target="_blank">Print Ticket</a>
-    <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id, download=1) }}">Download Ticket</a>
-    {% if req.applicant_id == current_user.employee_id and req.status in ('pending', 'returned') %}
+    {% if req.status != 'draft' %}
+      <a class="btn btn-sm" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id) }}" target="_blank">Print Ticket</a>
+      <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.download_ticket', req_id=req.id, download=1) }}">Download Ticket</a>
+    {% endif %}
+    {% if req.applicant_id == current_user.employee_id and req.status == 'draft' %}
+      <a class="btn btn-sm btn-primary" href="{{ url_for('vehicle_req.edit_request', req_id=req.id) }}">Edit &amp; Submit Draft</a>
+      <form method="post" action="{{ url_for('vehicle_req.delete_draft', req_id=req.id) }}" style="margin:0" onsubmit="return confirm('Delete this saved draft?')">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-bad">Delete Draft</button>
+      </form>
+    {% elif req.applicant_id == current_user.employee_id and req.status in ('pending', 'returned') %}
       <a class="btn btn-sm" href="{{ url_for('vehicle_req.edit_request', req_id=req.id) }}">Edit</a>
     {% endif %}
     {% if is_desk and req.status in ('approved', 'arranged_pending', 'arranged') %}
@@ -69,7 +78,7 @@
       <dt>Vehicle Required On</dt><dd>{{ req.required_on.strftime('%d %b %Y') }}</dd>
       <dt>Requestor</dt><dd>{{ req.requestor_name }} ({{ req.employee_code }})</dd>
       {% if req_rating is defined and req_rating %}
-        <dt>User Rating</dt><dd><span class="badge {{ 'b-rejected' if req_rating.rating_label == 'Low' else 'b-approved' }}">{{ req_rating.rating_label }} ({{ req_rating.rating_score }}/5{% if req_rating.cancel_count %} · {{ req_rating.cancel_count }} cancelled{% endif %})</span></dd>
+        <dt>User Rating</dt><dd>{{ star_badge(req_rating.rating_score, req_rating.cancel_count) }}</dd>
       {% endif %}
       {% if req.status == 'cancelled' %}
         <dt>Cancellation Reason</dt><dd>{{ req.cancel_reason or '-' }}</dd>
@@ -85,11 +94,11 @@
     <h2>2. Travel Details</h2>
     <dl class="kv">
       {% if req.request_type != 'Personal' %}
-        <dt>Purpose of Travel</dt><dd>{{ req.purpose }}</dd>
+        <dt>Purpose of Travel</dt><dd>{{ req.purpose or '-' }}</dd>
       {% endif %}
-      <dt>Date &amp; Time of Travel</dt><dd>{{ req.travel_date.strftime('%d %b %Y') }} · {{ req.reporting_time.strftime('%I:%M %p') }}</dd>
-      <dt>Pickup Location</dt><dd>{{ req.pickup_location }}</dd>
-      <dt>Destination</dt><dd>{{ req.destination }}</dd>
+      <dt>Date &amp; Time of Travel</dt><dd>{{ req.travel_date.strftime('%d %b %Y') if req.travel_date and req.travel_date.year > 1900 else '-' }}{% if req.reporting_time and req.reporting_time.second != 1 %} · {{ req.reporting_time.strftime('%I:%M %p') }}{% endif %}</dd>
+      <dt>Pickup Location</dt><dd>{{ req.pickup_location or '-' }}</dd>
+      <dt>Destination</dt><dd>{{ req.destination or '-' }}</dd>
       {% if req.transit_details %}<dt>Bus / Train / Car / Flight</dt><dd>{{ req.transit_details }}</dd>{% endif %}
       <dt>Trip Type</dt><dd>{{ req.trip_kind or ('Round Trip' if req.return_required else 'Single Trip') }}{% if req.return_required and req.return_at %} ({{ req.return_at.strftime('%d %b %Y %I:%M %p') }}){% endif %}</dd>
       {% if req.return_required and (req.return_pickup_location or req.return_destination) %}
@@ -135,8 +144,8 @@
   <section class="card" style="margin-top:16px;border-left:4px solid #16a34a">
     <h2>Trip Feedback &amp; Ratings</h2>
     <dl class="kv">
-      <dt>Admin Desk Arrangement</dt><dd><b>{{ req.admin_rating }} / 5 ★</b></dd>
-      <dt>Driver Rating ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }})</dt><dd><b>{{ req.driver_rating }} / 5 ★</b> ({{ req.driver_name or req.vendor_name or req.vehicle_no or '-' }})</dd>
+      <dt>Admin Desk Arrangement</dt><dd>{{ star_badge(req.admin_rating) }}</dd>
+      <dt>Driver Rating ({{ 'Company' if req.vehicle_source == 'company' else 'Hired' }})</dt><dd>{{ star_badge(req.driver_rating) }} <span class="small muted">({{ req.driver_name or req.vendor_name or req.vehicle_no or '-' }})</span></dd>
       {% if req.feedback_remarks %}<dt>Comments</dt><dd>{{ req.feedback_remarks }}</dd>{% endif %}
     </dl>
   </section>
@@ -221,5 +230,14 @@
       </div>
     </form>
   {% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if clear_client_draft %}
+<script>
+try {
+  sessionStorage.removeItem({{ ('vr_form_draft:' ~ (g.site_id or 'global') ~ ':' ~ current_user.employee_id)|tojson }});
+} catch (_) {}
+</script>
 {% endif %}
 {% endblock %}

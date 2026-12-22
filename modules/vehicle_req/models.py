@@ -20,6 +20,7 @@ VR_ACTIVE_STATUSES = ("pending", "approved", "arranged_pending", "arranged")
 VR_BOOKED_STATUSES = ("arranged_pending", "arranged", "completed")
 
 STATUS_LABELS = {
+    "draft": "Draft",
     "pending": "Pending approval",
     "approved": "Approved - awaiting vehicle",
     "arranged_pending": "Allocated - awaiting Admin Head approval",
@@ -31,6 +32,7 @@ STATUS_LABELS = {
 }
 
 STATUS_BADGES = {
+    "draft": "",
     "pending": "b-pending",
     "approved": "b-pending",
     "arranged_pending": "b-returned",

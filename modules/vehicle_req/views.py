@@ -293,7 +293,13 @@ def badge(emp):
 
 def user_requests(emp):
     ensure_vr_table_ready()
-    return VehicleRequest.query.filter_by(applicant_id=emp.employee_id).order_by(VehicleRequest.id.desc()).limit(10).all()
+    return (
+        VehicleRequest.query
+        .filter(VehicleRequest.applicant_id == emp.employee_id, VehicleRequest.status != "draft")
+        .order_by(VehicleRequest.id.desc())
+        .limit(10)
+        .all()
+    )
 
 
 def _notify_desk_allocation_needed(req, title=None):
@@ -727,6 +733,11 @@ def _cancel_cutoff_info(req, user):
     return False, None, cutoff_hours
 
 
+def _star_text(score):
+    sc = max(1, min(5, int(score if score is not None else 5)))
+    return f"{'★' * sc}{'☆' * (5 - sc)}"
+
+
 def _send_cancellation_emails(req, cancelled_by, rating_obj):
     targets = []
     if get_setting(CODE, "cancel_notify_desk", site_id=req.site_id):
@@ -768,7 +779,7 @@ def _send_cancellation_emails(req, cancelled_by, rating_obj):
     if not unique_targets:
         return
 
-    rating_str = f"{rating_obj.rating_label} ({rating_obj.rating_score}/5)"
+    rating_str = _star_text(rating_obj.rating_score)
     subject = f"[One Nest] Vehicle Requisition Cancelled: {req.req_no}"
     rows = [
         ("Requisition No.", req.req_no),
@@ -891,7 +902,7 @@ def dashboard():
     dates, vehicle_grid = _combined_vehicle_grid(today, 7, sid)
     all_mine_for_rate = my_q.filter(VehicleRequest.status.in_(("arranged", "completed")), VehicleRequest.rated_at.is_(None)).order_by(VehicleRequest.id.desc()).all()
     _, _, pending_rating_reqs = _pending_rating_context(all_mine_for_rate, g.user)
-    recent_mine = my_q.order_by(VehicleRequest.id.desc()).limit(6).all()
+    recent_mine = my_q.filter(VehicleRequest.status != "draft").order_by(VehicleRequest.id.desc()).limit(6).all()
     return render_template(
         "vehicle_req/dashboard.html",
         stats=stats, dates=dates, vehicle_grid=vehicle_grid, recent_mine=recent_mine,
@@ -922,6 +933,80 @@ def _allowed_request_types(site_id):
     return types
 
 
+_VR_DRAFT_FIELDS = (
+    "request_type", "trip_kind", "personal_for", "family_member_name", "family_contact_no",
+    "required_on", "contact_no", "purpose", "travel_date", "reporting_time",
+    "pickup_location", "destination", "round_trip_destination", "transit_details",
+    "has_ticket", "ticket_file_existing", "return_date", "return_time",
+    "return_pickup_location", "return_destination", "return_transit_details",
+    "passenger_count", "passenger_names", "is_emergency", "emergency_reason",
+    "cost_center", "declaration_signed_name", "declaration_signed_date", "declaration_accepted",
+)
+
+
+def _session_draft_key(site_id):
+    emp_id = g.user.employee_id if g.get("user") else "anon"
+    return f"vr_new_draft:{site_id or 'global'}:{emp_id}"
+
+
+def _clear_session_draft(site_id):
+    session.pop(_session_draft_key(site_id), None)
+    session["vr_clear_client_draft"] = True
+
+
+def _form_vals_from_record(rec):
+    if not rec:
+        return {}
+    has_ticket_val = ""
+    if rec.ticket_file:
+        has_ticket_val = "1"
+    elif rec.has_ticket is False:
+        has_ticket_val = "0"
+    ret_diff = (rec.trip_kind == "Return")
+    return {
+        "request_type": rec.request_type or "Official",
+        "trip_kind": rec.trip_kind or ("Round Trip" if rec.return_required else "Single Trip"),
+        "personal_for": ("Someone Else" if rec.personal_for in ("Someone Else", "Family") else (rec.personal_for or "Self")),
+        "family_member_name": rec.family_member_name or "",
+        "family_contact_no": rec.family_contact_no or "",
+        "required_on": rec.required_on.strftime("%Y-%m-%d") if rec.required_on else date.today().strftime("%Y-%m-%d"),
+        "contact_no": rec.contact_no or "",
+        "purpose": rec.purpose or "",
+        "travel_date": rec.travel_date.strftime("%Y-%m-%d") if (rec.travel_date and rec.travel_date.year > 1900) else "",
+        "reporting_time": rec.reporting_time.strftime("%H:%M") if (rec.reporting_time and rec.reporting_time.second != 1) else "",
+        "pickup_location": rec.pickup_location or "",
+        "destination": rec.destination or "",
+        "round_trip_destination": rec.destination if rec.trip_kind == "Round Trip" else "",
+        "transit_details": rec.transit_details or "",
+        "has_ticket": has_ticket_val,
+        "ticket_file_existing": rec.ticket_file or "",
+        "return_date": rec.return_at.strftime("%Y-%m-%d") if (ret_diff and rec.return_at) else "",
+        "return_time": rec.return_at.strftime("%H:%M") if rec.return_at else "",
+        "return_pickup_location": rec.return_pickup_location or "",
+        "return_destination": rec.return_destination or "",
+        "return_transit_details": rec.return_transit_details or "",
+        "passenger_count": str(rec.passenger_count or 1),
+        "passenger_names": rec.passenger_names or "",
+        "is_emergency": "1" if rec.is_emergency else "",
+        "emergency_reason": rec.emergency_reason or "",
+        "cost_center": rec.cost_center or "",
+        "declaration_signed_name": rec.declaration_signed_name or "",
+        "declaration_signed_date": rec.declaration_signed_date.strftime("%Y-%m-%d") if rec.declaration_signed_date else date.today().strftime("%Y-%m-%d"),
+        "declaration_accepted": "1" if rec.declaration_accepted else "",
+    }
+
+
+def _form_vals_from_post(f, existing_ticket="", has_ticket_override=None):
+    vals = {k: (f.get(k) or "") for k in _VR_DRAFT_FIELDS}
+    vals["is_emergency"] = "1" if f.get("is_emergency") == "1" else ""
+    vals["declaration_accepted"] = "1" if f.get("declaration_accepted") == "1" else ""
+    if existing_ticket:
+        vals["ticket_file_existing"] = existing_ticket
+    if has_ticket_override is not None:
+        vals["has_ticket"] = has_ticket_override
+    return vals
+
+
 def _form(req_id):
     sid = g.get("site_id")
     allowed_types = _allowed_request_types(sid)
@@ -931,9 +1016,13 @@ def _form(req_id):
     editing = _get(req_id) if req_id else None
     if editing and editing.applicant_id != g.user.employee_id and not can(g.user, CODE, "admin"):
         abort(403)
-    if editing and editing.status not in ("pending", "returned"):
+    if editing and editing.status not in ("draft", "pending", "returned"):
         flash("Requests already approved or arranged can no longer be edited.", "error")
         return redirect(url_for("vehicle_req.request_view", req_id=editing.id))
+
+    if not editing and request.method == "GET" and request.args.get("clear") == "1":
+        _clear_session_draft(sid)
+        return redirect(url_for("vehicle_req.new_request"))
 
     copy_of = None
     if not editing and request.args.get("copy", type=int):
@@ -970,16 +1059,25 @@ def _form(req_id):
 
     default_type = allowed_types[0]
     form_data = editing or copy_of
-    render_form = lambda: render_template(
-        "vehicle_req/request_form.html",
-        req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
-        chain=official_chain, personal_chain=personal_chain,
-        personal_require_approval=personal_require_approval,
-        active_gh_reqs=active_gh_reqs, today=date.today(),
-        min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
-        allowed_types=allowed_types, rt_destinations=rt_destinations,
-        site_rates=site_rates,
-    )
+    saved_draft = {} if (editing or copy_of) else dict(session.get(_session_draft_key(sid)) or {})
+    form_vals = _form_vals_from_record(form_data) if form_data else saved_draft
+    has_server_draft = bool(saved_draft) and not editing and not copy_of
+    clear_client_draft = bool(session.pop("vr_clear_client_draft", False))
+
+    def render_form(vals=None, sync_client=False):
+        return render_template(
+            "vehicle_req/request_form.html",
+            req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+            chain=official_chain, personal_chain=personal_chain,
+            personal_require_approval=personal_require_approval,
+            active_gh_reqs=active_gh_reqs, today=date.today(),
+            min_notice_hours=min_notice_hours, allow_backdated=allow_backdated,
+            allowed_types=allowed_types, rt_destinations=rt_destinations,
+            site_rates=site_rates, form_vals=vals if vals is not None else form_vals,
+            has_server_draft=has_server_draft,
+            clear_client_draft=clear_client_draft and not sync_client,
+            sync_client_draft=sync_client,
+        )
 
     if request.method == "POST":
         f = request.form
@@ -1100,16 +1198,104 @@ def _form(req_id):
         existing_ticket = (f.get("ticket_file_existing") or (editing.ticket_file if editing else "") or "").strip()
         has_new_ticket = bool(uploaded_ticket and uploaded_ticket.filename)
         ticket_orig_name = ""
+        saved_ticket_filename = None
+        if has_new_ticket:
+            ticket_orig_name = Path(uploaded_ticket.filename).name
+            ext = Path(ticket_orig_name).suffix.lower()
+            if ext not in ALLOWED_TICKET_EXTS:
+                if ticket_needed and has_ticket_raw == "1":
+                    errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
+            else:
+                safe_name = secure_filename(ticket_orig_name) or "ticket.pdf"
+                unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
+                uploaded_ticket.save(_vr_ticket_upload_dir() / unique_name)
+                saved_ticket_filename = unique_name
+                existing_ticket = unique_name
+
+        is_draft_action = (f.get("submit_action") == "draft") and (not editing or editing.status == "draft")
+        posted_vals = _form_vals_from_post(
+            f,
+            existing_ticket=existing_ticket,
+            has_ticket_override=("1" if saved_ticket_filename else None),
+        )
+
+        if is_draft_action:
+            rec = editing or VehicleRequest(applicant_id=g.user.employee_id, site_id=sid)
+            if not rec.req_no:
+                rec.req_no = _next_req_no(sid)
+            rec.request_type = req_type
+            rec.required_on = required_on
+            rec.department = g.user.department
+            rec.requestor_name = g.user.name
+            rec.employee_code = g.user.employee_id
+            rec.designation = g.user.designation
+            rec.contact_no = contact_no or g.user.phone
+            rec.purpose = "Personal" if req_type == "Personal" else (purpose or "")
+            rec.travel_date = travel_date or date(1900, 1, 1)
+            rec.reporting_time = reporting_time or time(0, 0, 1)
+            rec.pickup_location = pickup_location or ""
+            rec.destination = destination or ""
+            rec.transit_details = transit_details or None
+            rec.trip_kind = trip_kind
+            rec.return_required = return_required
+            rec.return_at = return_at
+            rec.return_pickup_location = return_pickup_location if return_required else None
+            rec.return_destination = return_destination if return_required else None
+            rec.return_transit_details = (return_transit_details or None) if return_required else None
+            if saved_ticket_filename or existing_ticket:
+                rec.has_ticket = (has_ticket_raw != "0")
+                rec.ticket_file = Path(saved_ticket_filename or existing_ticket).name if rec.has_ticket else None
+                rec.ticket_missing_reason = None
+            elif has_ticket_raw == "0":
+                rec.has_ticket = False
+                rec.ticket_file = None
+                rec.ticket_missing_reason = None
+            else:
+                rec.has_ticket = None
+                rec.ticket_file = None
+                rec.ticket_missing_reason = None
+            rec.passenger_count = max(1, passenger_count)
+            rec.passenger_names = passenger_names
+            rec.is_emergency = is_emergency
+            rec.emergency_reason = emergency_reason if is_emergency else None
+            if req_type == "Personal":
+                p_for = "Someone Else" if personal_for in ("Someone Else", "Family") else "Self"
+                rec.cost_account = "Employee Account"
+                rec.cost_center = None
+                rec.personal_for = p_for
+                rec.family_member_name = family_member_name if p_for == "Someone Else" else None
+                rec.family_contact_no = family_contact_no if p_for == "Someone Else" else None
+                rec.personal_trip_kind = trip_kind
+                rec.personal_charge = site_rates.get(trip_kind)
+                rec.declaration_accepted = declaration_accepted
+                rec.declaration_signed_name = declaration_signed_name
+                rec.declaration_signed_date = declaration_signed_date
+            else:
+                rec.cost_account = "Company Account"
+                rec.cost_center = cost_center or None
+                rec.personal_for = None
+                rec.family_member_name = None
+                rec.family_contact_no = None
+                rec.personal_trip_kind = None
+                rec.personal_charge = None
+                rec.declaration_accepted = False
+                rec.declaration_signed_name = None
+                rec.declaration_signed_date = None
+            rec.status = "draft"
+            rec.submitted_at = None
+            db.session.add(rec)
+            db.session.flush()
+            log_activity(CODE, rec.id, g.user, "Saved as draft", f"{rec.request_type} draft saved")
+            _clear_session_draft(sid)
+            db.session.commit()
+            flash(f"Draft {rec.req_no} saved.", "success")
+            return redirect(url_for("vehicle_req.my_requests"))
+
         if ticket_needed:
             if has_ticket_raw not in ("1", "0"):
                 errors.append("Please select Yes or No for Travel Ticket.")
             elif has_ticket_raw == "1":
-                if has_new_ticket:
-                    ticket_orig_name = Path(uploaded_ticket.filename).name
-                    ext = Path(ticket_orig_name).suffix.lower()
-                    if ext not in ALLOWED_TICKET_EXTS:
-                        errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
-                elif not existing_ticket:
+                if not existing_ticket and not saved_ticket_filename and not has_new_ticket:
                     errors.append("Please upload the travel ticket.")
 
         if travel_date and reporting_time:
@@ -1168,9 +1354,11 @@ def _form(req_id):
                 )
 
         if errors:
+            if not editing:
+                session[_session_draft_key(sid)] = posted_vals
             for msg in errors:
                 flash(msg, "error")
-            return render_form()
+            return render_form(vals=posted_vals, sync_client=not editing)
 
         rec = editing or VehicleRequest(applicant_id=g.user.employee_id, site_id=sid)
         if not rec.req_no:
@@ -1202,12 +1390,9 @@ def _form(req_id):
             rec.has_ticket = False
             rec.ticket_file = None
             rec.ticket_missing_reason = None
-        elif has_new_ticket:
-            safe_name = secure_filename(ticket_orig_name) or "ticket.pdf"
-            unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
-            uploaded_ticket.save(_vr_ticket_upload_dir() / unique_name)
+        elif saved_ticket_filename or existing_ticket:
             rec.has_ticket = True
-            rec.ticket_file = unique_name
+            rec.ticket_file = Path(saved_ticket_filename or existing_ticket).name
             rec.ticket_missing_reason = None
         elif existing_ticket:
             rec.has_ticket = True
@@ -1261,8 +1446,10 @@ def _form(req_id):
                 outcome = approvals.start(CODE, rec.id, g.user, rec.approval_context(), site_id=rec.site_id)
             except approvals.ApprovalError as exc:
                 db.session.rollback()
+                if not editing:
+                    session[_session_draft_key(sid)] = posted_vals
                 flash(str(exc), "error")
-                return render_form()
+                return render_form(vals=posted_vals, sync_client=not editing)
 
             log_activity(CODE, rec.id, g.user, "Resubmitted" if editing else "Submitted",
                          f"{rec.request_type} · {rec.pickup_location} -> {rec.destination}")
@@ -1279,6 +1466,7 @@ def _form(req_id):
                         body=f"{rec.applicant.name} ({rec.request_type}) requested a vehicle for {rec.travel_date:%d %b %Y} ({rec.pickup_location} -> {rec.destination}).",
                         include_link_in_email=False,
                     )
+        _clear_session_draft(sid)
         db.session.commit()
         flash(f"Vehicle Requisition {rec.req_no} submitted.", "success")
         return redirect(url_for("vehicle_req.request_view", req_id=rec.id))
@@ -1303,6 +1491,7 @@ def my_requests():
         can_complete_ids=can_complete_ids,
         unrated_completed_ids=unrated_completed_ids,
         pending_rating_reqs=pending_rating_reqs,
+        clear_client_draft=bool(session.pop("vr_clear_client_draft", False)),
     )
 
 
@@ -1352,7 +1541,7 @@ def request_view(req_id):
         or can(g.user, CODE, "desk")
         or can(g.user, CODE, "admin")
         or g.user.is_superadmin
-    ) and req.status not in ("cancelled", "rejected", "completed")
+    ) and req.status not in ("draft", "cancelled", "rejected", "completed")
     cancel_blocked, cancel_block_reason, cancel_cutoff_hours = (
         _cancel_cutoff_info(req, g.user) if can_cancel_role else (False, None, 0)
     )
@@ -1370,7 +1559,24 @@ def request_view(req_id):
         req_rating=req_rating,
         can_requestor_complete=can_requestor_complete,
         activity=activity,
+        clear_client_draft=bool(session.pop("vr_clear_client_draft", False)),
     )
+
+
+@bp.post("/requests/<int:req_id>/delete-draft")
+@P("use")
+def delete_draft(req_id):
+    req = _get(req_id)
+    if req.applicant_id != g.user.employee_id and not can(g.user, CODE, "admin"):
+        abort(403)
+    if req.status != "draft":
+        flash("Only draft requisitions can be deleted.", "error")
+        return redirect(url_for("vehicle_req.request_view", req_id=req.id))
+    req_no = req.req_no
+    db.session.delete(req)
+    db.session.commit()
+    flash(f"Draft {req_no} deleted.", "success")
+    return redirect(url_for("vehicle_req.my_requests"))
 
 
 @bp.post("/requests/<int:req_id>/decide")
@@ -1417,7 +1623,7 @@ def cancel(req_id):
         rating_obj = _mark_user_cancellation_rating(req.applicant_id, req.site_id)
     else:
         rating_obj = _get_user_rating(req.applicant_id, req.site_id)
-    log_activity(CODE, req.id, g.user, "Cancelled", f"{reason} (Rating: {rating_obj.rating_label} {rating_obj.rating_score}/5)")
+    log_activity(CODE, req.id, g.user, "Cancelled", f"{reason} (Rating: {_star_text(rating_obj.rating_score)})")
     _send_cancellation_emails(req, g.user, rating_obj)
     db.session.commit()
     flash(f"{req.req_no} cancelled.", "success")
@@ -1903,7 +2109,11 @@ def reports():
     from_d = _parse_date(request.args.get("from")) or (date.today() - timedelta(days=30))
     to_d = _parse_date(request.args.get("to")) or (date.today() + timedelta(days=30))
     req_type = (request.args.get("request_type") or "").strip()
-    q = VehicleRequest.query.filter(VehicleRequest.travel_date >= from_d, VehicleRequest.travel_date <= to_d)
+    q = VehicleRequest.query.filter(
+        VehicleRequest.status != "draft",
+        VehicleRequest.travel_date >= from_d,
+        VehicleRequest.travel_date <= to_d,
+    )
     if sid:
         q = q.filter(VehicleRequest.site_id == sid)
     if req_type in REQUEST_TYPES:
@@ -1919,7 +2129,7 @@ def reports():
                     "Admin Rating", "Driver Rating", "Charge/Account"])
         for r in rows:
             rt = ratings_map.get(r.applicant_id)
-            rt_str = f"{rt.rating_label} ({rt.rating_score}/5)" if rt else "Good (5/5)"
+            rt_str = _star_text(rt.rating_score if rt else 5)
             w.writerow([
                 r.req_no, r.request_type, r.requestor_name, r.employee_code, rt_str, r.department,
                 f"{r.travel_date:%Y-%m-%d}", f"{r.reporting_time:%H:%M}", r.pickup_location, r.destination,
