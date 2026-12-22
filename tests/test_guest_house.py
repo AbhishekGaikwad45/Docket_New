@@ -7,7 +7,7 @@ import pytest
 from app import create_app
 from core import approvals, sync
 from core.db import db
-from core.demo import seed
+from tests.demo_seed import seed
 from core.models import ApprovalNode, Employee, Notification
 from modules.guest_house.models import ExpenseBorneBy, GuestRequest, Room, Vehicle, VisitPurpose
 
@@ -1178,7 +1178,7 @@ def test_datetime_picker_assets_served(app):
     c = app.test_client()
     form_html = as_user(c, "1007").get("/apps/guest_house/requests/new").get_data(as_text=True)
     assert "app.css?v=20261214_2" in form_html
-    assert "app.js?v=20261203_1" in form_html
+    assert "app.js?v=20261219_1" in form_html
     assert "jsw_infrastructure.png" in form_html
     assert form_html.index("jsw_infrastructure.png") < form_html.index("<span>One Nest</span>")
 

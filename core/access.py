@@ -42,12 +42,13 @@ def visible_apps(emp):
     for app in APPS.values():
         perms = permissions_of(emp, app.code)
         site_live = is_app_enabled_for_site(app.code, sid)
+        allow_offline_admin = (not app.strict_site_enablement) and ("admin" in perms)
         if app.is_visible is not None:
-            has_access = bool(perms) or (app.code == "other_apps")
-            if has_access and app.is_visible(emp, sid) and (site_live or (app.code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and "admin" in perms)):
+            has_access = bool(perms) or (not app.require_explicit_perm_for_visible)
+            if has_access and app.is_visible(emp, sid) and (site_live or allow_offline_admin):
                 out.append(app)
             continue
-        if perms and (site_live or (app.code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and "admin" in perms)):
+        if perms and (site_live or allow_offline_admin):
             out.append(app)
     return out
 
@@ -144,8 +145,11 @@ def user_switchable_sites(emp):
 
 
 def site_enabled_modules(site_id):
-    """Built-in modules (excluding other_apps) currently enabled for site_id."""
-    return [app for app in APPS.values() if app.code != "other_apps" and is_app_enabled_for_site(app.code, site_id)]
+    """Built-in modules with per-employee site access toggles currently enabled for site_id."""
+    return [
+        app for app in APPS.values()
+        if app.site_configurable and app.show_in_employee_site_modules and is_app_enabled_for_site(app.code, site_id)
+    ]
 
 
 def _use_grants_for_site(app_code, site_id=None):

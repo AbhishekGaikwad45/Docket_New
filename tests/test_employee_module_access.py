@@ -4,7 +4,7 @@ import pytest
 from app import create_app
 from core.access import user_switchable_sites
 from core.db import db
-from core.demo import seed
+from tests.demo_seed import seed
 from core.models import AppGrant, Employee, Site, site_admin_id_for
 
 

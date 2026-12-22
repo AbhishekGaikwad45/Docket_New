@@ -3,7 +3,7 @@ import pytest
 
 from app import create_app
 from core.db import db
-from core.demo import seed
+from tests.demo_seed import seed
 from core.models import Employee, Site
 from modules.other_apps.models import ExternalApp
 

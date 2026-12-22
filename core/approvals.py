@@ -91,7 +91,7 @@ def send_approval_request_email(task, record, earlier_info=""):
     view_url = f"{base_url}{_url(record)}"
 
     summary_rows = getattr(record, "email_summary_rows", None)
-    # Requisition details for guest_house / generic modules
+    # Optional requisition summary fields exposed by generic records
     visit_type = getattr(record, "visit_type", "")
     purpose = getattr(record, "purpose", "")
     guests_list = getattr(record, "guests", [])
@@ -480,9 +480,9 @@ def act(task, actor, action, remarks=""):
             )
             cc_people = []
             try:
-                if task.app_code == "guest_house":
-                    from modules.guest_house.views import get_applicant_hierarchy
-                    cc_people = get_applicant_hierarchy(record)
+                appdef = APPS.get(task.app_code)
+                if appdef and appdef.approval_cc_people:
+                    cc_people = appdef.approval_cc_people(record)
             except Exception:
                 pass
             if not cc_people:

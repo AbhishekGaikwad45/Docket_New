@@ -2046,3 +2046,10 @@ def reports():
         from_date=from_d.strftime("%Y-%m-%d") if from_d else "",
         to_date=to_d.strftime("%Y-%m-%d") if to_d else "",
     )
+
+
+def _seed_demo():
+    """Ensure default 'use -> all' grant exists for every active site."""
+    for site in Site.query.filter_by(is_active=True).order_by(Site.id).all():
+        if not AppGrant.query.filter_by(site_id=site.id, app_code=CODE, permission="use").first():
+            db.session.add(AppGrant(site_id=site.id, app_code=CODE, permission="use", subject_type="all", subject_value=""))
