@@ -1,0 +1,17 @@
+{% macro star_badge(score, cancel_count=0, compact=False) -%}
+  {% set sc = (score if score is not none else 5)|int %}
+  {% set sc = 1 if sc < 1 else (5 if sc > 5 else sc) %}
+  <span class="badge {{ 'b-rejected' if sc <= 3 else 'b-approved' }}" style="{{ 'font-size:10px;padding:1px 6px;margin-left:4px' if compact else '' }}" title="{{ sc }}/5" aria-label="{{ sc }} out of 5 stars">
+    <span aria-hidden="true" style="letter-spacing:1px"><span style="color:#f59e0b">{{ '★' * sc }}</span><span style="color:#94a3b8">{{ '☆' * (5 - sc) }}</span></span>
+  </span>
+{%- endmacro %}
+
+{% macro avg_star_badge(avg, compact=False) -%}
+  {% set val = (avg if avg is not none else 5)|float %}
+  {% set filled = (val|round(0, 'common'))|int %}
+  {% set filled = 1 if filled < 1 else (5 if filled > 5 else filled) %}
+  <span class="badge {{ 'b-rejected' if val < 3 else 'b-approved' }}" style="{{ 'font-size:10px;padding:1px 6px' if compact else '' }}" title="{{ '%.2f'|format(val) }}/5">
+    <span aria-hidden="true" style="letter-spacing:1px"><span style="color:#f59e0b">{{ '★' * filled }}</span><span style="color:#94a3b8">{{ '☆' * (5 - filled) }}</span></span>
+    <span style="margin-left:4px">({{ '%.2f'|format(val) }} / 5)</span>
+  </span>
+{%- endmacro %}

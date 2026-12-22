@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "vehicle_req/_stars.html" import star_badge %}
 {% block title %}Allocate Vehicle · {{ req.req_no }}{% endblock %}
 {% block content %}
 {% set heading, active = ("Allocate Vehicle · " ~ req.req_no), "desk" %}{% include "vehicle_req/_nav.html" %}
@@ -6,7 +7,7 @@
 <section class="card" style="margin-bottom:14px">
   <div class="grid g3">
     <div><b>Requestor:</b> {{ req.requestor_name }} ({{ req.employee_code }})</div>
-    {% if req_rating is defined and req_rating %}<div><b>User Rating:</b> <span class="badge {{ 'b-rejected' if req_rating.rating_label == 'Low' else 'b-approved' }}">{{ req_rating.rating_label }} ({{ req_rating.rating_score }}/5)</span></div>{% endif %}
+    {% if req_rating is defined and req_rating %}<div><b>User Rating:</b> {{ star_badge(req_rating.rating_score) }}</div>{% endif %}
     <div><b>Type:</b> {{ req.request_type }}{% if req.request_type == 'Personal' %} ({{ 'Someone Else' if req.personal_for in ('Someone Else', 'Family') else (req.personal_for or 'Self') }}){% endif %} ({{ req.cost_account }})</div>
     {% if req.request_type == 'Personal' and req.personal_for in ('Someone Else', 'Family') %}
     <div><b>Name &amp; Contact No.:</b> {{ req.family_member_name or '-' }} ({{ req.family_contact_no or '-' }})</div>

@@ -3,9 +3,10 @@
 {% block content %}
 {% set heading, active = ('Edit ' ~ editing.req_no if editing else 'Vehicle Requisition Form'), "new" %}{% include "vehicle_req/_nav.html" %}
 {% set posted = request.method == 'POST' %}
+{% set fv = form_vals|default({}) %}
 {% set enabled_types = allowed_types|default(['Official', 'Personal']) %}
 {% set default_type = enabled_types[0] if enabled_types else 'Official' %}
-{% set raw_chosen = (request.form.get('request_type') if posted else none) or (req.request_type if req else default_type) %}
+{% set raw_chosen = (request.form.get('request_type') if posted else fv.get('request_type')) or (req.request_type if req else default_type) %}
 {% set chosen_type = raw_chosen if raw_chosen in enabled_types else default_type %}
 
 <div class="flash flash-info" id="official_notice_note" style="margin-bottom:12px;display:{{ 'none' if chosen_type == 'Personal' else 'block' }}">
@@ -29,10 +30,10 @@
       <h2>Request Type</h2>
       <span class="badge b-arranged">{{ g.site.name if g.site else 'Port Location' }}</span>
     </div>
-    {% set chosen_pfor = (request.form.get('personal_for') if posted else none) or (req.personal_for if req and req.personal_for else 'Self') %}
-    {% set fam_name = (request.form.get('family_member_name') if posted else none) or (req.family_member_name if req and req.family_member_name else '') %}
-    {% set fam_phone = (request.form.get('family_contact_no') if posted else none) or (req.family_contact_no if req and req.family_contact_no else '') %}
-    {% set chosen_trip = (request.form.get('trip_kind') if posted else none) or (req.trip_kind if req and req.trip_kind else ('Round Trip' if (req and req.return_required) else 'Single Trip')) %}
+    {% set chosen_pfor = (request.form.get('personal_for') if posted else fv.get('personal_for')) or (req.personal_for if req and req.personal_for else 'Self') %}
+    {% set fam_name = (request.form.get('family_member_name') if posted else fv.get('family_member_name')) or (req.family_member_name if req and req.family_member_name else '') %}
+    {% set fam_phone = (request.form.get('family_contact_no') if posted else fv.get('family_contact_no')) or (req.family_contact_no if req and req.family_contact_no else '') %}
+    {% set chosen_trip = (request.form.get('trip_kind') if posted else fv.get('trip_kind')) or (req.trip_kind if req and req.trip_kind else ('Round Trip' if (req and req.return_required) else 'Single Trip')) %}
     {% set ret_yes = chosen_trip in ('Round Trip', 'Return') %}
     {% set is_round_trip = chosen_trip == 'Round Trip' %}
     {% set rt_dests = rt_destinations|default([]) %}
@@ -107,7 +108,7 @@
       <div class="field"><label>Requisition No.</label>
         <input type="text" value="{{ editing.req_no if editing else 'Auto-generated on submit' }}" readonly></div>
       <div class="field"><label class="req" for="required_on">Vehicle required on</label>
-        <input type="date" id="required_on" name="required_on" required value="{{ (req.required_on if req and req.required_on else today).strftime('%Y-%m-%d') }}"></div>
+        <input type="date" id="required_on" name="required_on" required value="{{ fv.get('required_on') or today.strftime('%Y-%m-%d') }}"></div>
       <div class="field"><label>Department</label>
         <input type="text" value="{{ current_user.department or '-' }}" readonly></div>
       <div class="field"><label>Name of Requestor</label>
@@ -117,7 +118,7 @@
       <div class="field"><label>Designation</label>
         <input type="text" value="{{ current_user.designation or '-' }}" readonly></div>
       <div class="field"><label class="req" for="contact_no">Contact Number</label>
-        <input type="tel" id="contact_no" name="contact_no" required value="{{ req.contact_no if req else (current_user.phone or '') }}" placeholder="10-digit mobile number"></div>
+        <input type="tel" id="contact_no" name="contact_no" required value="{{ fv.get('contact_no') if fv.get('contact_no') is not none else (current_user.phone or '') }}" placeholder="10-digit mobile number"></div>
     </div>
   </section>
 
@@ -128,21 +129,21 @@
       <div class="field" id="purpose_field_wrap" style="grid-column:span 2;display:{{ 'none' if chosen_type == 'Personal' else 'block' }}"><label class="req" for="purpose">Purpose of Travel</label>
         <div class="vr-loc-combo" data-purpose-combo>
           <input type="text" id="purpose" name="purpose" autocomplete="off" {{ 'required' if chosen_type != 'Personal' }}
-                 value="{{ req.purpose if req and req.request_type != 'Personal' else '' }}" placeholder="Select or type purpose of travel">
+                 value="{{ '' if chosen_type == 'Personal' else (fv.get('purpose') or '') }}" placeholder="Select or type purpose of travel">
           <span class="vr-loc-arrow" aria-hidden="true">▾</span>
           <div class="vr-loc-menu" hidden></div>
         </div>
       </div>
       <div class="field"><label class="req" for="travel_date">Date of Travel</label>
-        <input type="date" id="travel_date" name="travel_date" required value="{{ (req.travel_date if req and req.travel_date else '').strftime('%Y-%m-%d') if req and req.travel_date else '' }}"></div>
+        <input type="date" id="travel_date" name="travel_date" required value="{{ fv.get('travel_date') or '' }}"></div>
       <div class="field"><label class="req" for="reporting_time">Reporting Time</label>
-        <input type="time" id="reporting_time" name="reporting_time" required value="{{ (req.reporting_time if req and req.reporting_time else '').strftime('%H:%M') if req and req.reporting_time else '' }}"></div>
+        <input type="time" id="reporting_time" name="reporting_time" required value="{{ fv.get('reporting_time') or '' }}"></div>
 
       <div id="onward_route_wrap" class="grid g2" style="grid-column:span 2">
         <div class="field"><label class="req" for="pickup_location">Pickup Location</label>
           <div class="vr-loc-combo" data-loc-combo>
             <input type="text" id="pickup_location" name="pickup_location" autocomplete="off" required
-                   value="{{ req.pickup_location if req else '' }}" placeholder="Select or type pickup location">
+                   value="{{ fv.get('pickup_location') or '' }}" placeholder="Select or type pickup location">
             <span class="vr-loc-arrow" aria-hidden="true">▾</span>
             <div class="vr-loc-menu" hidden></div>
           </div>
@@ -150,13 +151,13 @@
         <div class="field" id="destination_input_wrap" style="display:{{ 'none' if use_rt_dest_select else 'block' }}"><label class="req" for="destination">Drop / Destination</label>
           <div class="vr-loc-combo" data-loc-combo>
             <input type="text" id="destination" name="destination" autocomplete="off" {{ 'required' if not use_rt_dest_select }}
-                   value="{{ (request.form.get('destination') if posted else none) or (req.destination if req and (not has_rt_master or req.trip_kind != 'Round Trip') else '') }}" placeholder="Select or type drop / destination">
+                   value="{{ fv.get('destination') or '' }}" placeholder="Select or type drop / destination">
             <span class="vr-loc-arrow" aria-hidden="true">▾</span>
             <div class="vr-loc-menu" hidden></div>
           </div>
         </div>
         {% if has_rt_master %}
-        {% set chosen_rt_dest = (request.form.get('round_trip_destination') if posted else none) or (req.destination if req and req.trip_kind == 'Round Trip' else (rt_dests[0].name if rt_dests|length == 1 else '')) %}
+        {% set chosen_rt_dest = fv.get('round_trip_destination') or (fv.get('destination') if chosen_trip == 'Round Trip' else '') or (rt_dests[0].name if rt_dests|length == 1 else '') %}
         <div class="field" id="round_trip_dest_wrap" style="display:{{ 'block' if use_rt_dest_select else 'none' }}">
           <label class="req" for="round_trip_destination">Drop / Destination</label>
           <select id="round_trip_destination" name="round_trip_destination" {{ 'required' if use_rt_dest_select }} onchange="updateTicketRequired()">
@@ -170,22 +171,15 @@
         </div>
         {% endif %}
 
-        {% set transit_val = (request.form.get('transit_details') if request.method == 'POST' else none) or (req.transit_details if req and req.transit_details else '') %}
+        {% set transit_val = fv.get('transit_details') or '' %}
         <div class="field" id="onward_transit_wrap" style="grid-column:span 2;display:{{ 'none' if is_round_trip else 'block' }}">
           <label for="transit_details">Bus / Train / Car / Flight Details <span class="muted small">(optional)</span></label>
           <input type="text" id="transit_details" name="transit_details" value="{{ transit_val }}"
                  placeholder="e.g. Train No. 10111 Konkan Kanya Exp, Bus details, Flight AI-101, or Car details">
         </div>
 
-        {% set existing_ticket_val = (request.form.get('ticket_file_existing') if request.method == 'POST' else none) or (req.ticket_file if req and req.ticket_file else '') %}
-        {% set has_ticket_choice = (request.form.get('has_ticket') if request.method == 'POST' else none) %}
-        {% if has_ticket_choice is none and req %}
-          {% if req.ticket_file %}
-            {% set has_ticket_choice = '1' %}
-          {% elif req.has_ticket is false %}
-            {% set has_ticket_choice = '0' %}
-          {% endif %}
-        {% endif %}
+        {% set existing_ticket_val = fv.get('ticket_file_existing') or '' %}
+        {% set has_ticket_choice = fv.get('has_ticket') or '' %}
         <div class="field" id="ticket_upload_wrap" style="grid-column:span 2;display:none;padding:12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px">
           <label class="req">Do you have a travel ticket?</label>
           <div class="yn" role="radiogroup" style="margin-top:4px">
@@ -208,10 +202,10 @@
         </div>
       </div>
 
-      {% set ret_date_val = (request.form.get('return_date') if request.method == 'POST' else none) or (req.return_at.strftime('%Y-%m-%d') if req and req.return_at and chosen_trip == 'Return' else '') %}
-      {% set ret_time_val = (request.form.get('return_time') if request.method == 'POST' else none) or (req.return_at.strftime('%H:%M') if req and req.return_at else '') %}
-      {% set ret_pickup_val = (request.form.get('return_pickup_location') if request.method == 'POST' else none) or (req.return_pickup_location if req and req.return_pickup_location else '') %}
-      {% set ret_dest_val = (request.form.get('return_destination') if request.method == 'POST' else none) or (req.return_destination if req and req.return_destination else '') %}
+      {% set ret_date_val = fv.get('return_date') or '' %}
+      {% set ret_time_val = fv.get('return_time') or '' %}
+      {% set ret_pickup_val = fv.get('return_pickup_location') or '' %}
+      {% set ret_dest_val = fv.get('return_destination') or '' %}
       <div id="return_at_wrap" style="grid-column:span 2;display:{{ 'block' if ret_yes else 'none' }};padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px">
         <div style="font-weight:600;font-size:13.5px;margin-bottom:8px" id="return_heading">
           {{ 'Return Journey Details (Different Date · Pickup & Drop)' if ret_diff_date else 'Round Trip Return Time (Same Date)' }}
@@ -249,7 +243,7 @@
               <div class="vr-loc-menu" hidden></div>
             </div>
           </div>
-          {% set ret_transit_val = (request.form.get('return_transit_details') if request.method == 'POST' else none) or (req.return_transit_details if req and req.return_transit_details else '') %}
+          {% set ret_transit_val = fv.get('return_transit_details') or '' %}
           <div class="field" style="grid-column:span 2">
             <label for="return_transit_details">Return Bus / Train / Car / Flight Details <span class="muted small">(optional)</span></label>
             <input type="text" id="return_transit_details" name="return_transit_details" value="{{ ret_transit_val }}"
@@ -260,19 +254,20 @@
 
       <div class="field"><label class="req" for="passenger_count">Number of Passengers</label>
         <input type="number" id="passenger_count" name="passenger_count" min="1" max="50" required
-               value="{{ req.passenger_count if req else 1 }}"></div>
+               value="{{ fv.get('passenger_count') or 1 }}"></div>
       <div class="field"><label for="passenger_names">Passenger Names</label>
         <input type="text" id="passenger_names" name="passenger_names"
-               value="{{ req.passenger_names if req else current_user.name }}" placeholder="Comma-separated passenger names"></div>
+               value="{{ fv.get('passenger_names') if fv.get('passenger_names') is not none else current_user.name }}" placeholder="Comma-separated passenger names"></div>
     </div>
 
+    {% set em_checked = (fv.get('is_emergency') == '1') and chosen_type != 'Personal' %}
     <div id="emergency_section_wrap" style="display:{{ 'none' if chosen_type == 'Personal' else 'block' }};margin-top:12px;padding:10px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px">
       <label class="row" style="gap:8px;margin:0;cursor:pointer">
-        <input type="checkbox" id="is_emergency" name="is_emergency" value="1" {{ 'checked' if req and req.is_emergency and chosen_type != 'Personal' }} onchange="toggleEmergency()" style="width:auto">
+        <input type="checkbox" id="is_emergency" name="is_emergency" value="1" {{ 'checked' if em_checked }} onchange="toggleEmergency()" style="width:auto">
         <b>Emergency Request (travel within {{ min_notice_hours }} hours)</b>
       </label>
-      <div id="emergency_reason_wrap" style="display:{{ 'block' if req and req.is_emergency and chosen_type != 'Personal' else 'none' }};margin-top:8px">
-        <input type="text" name="emergency_reason" value="{{ req.emergency_reason if req and req.emergency_reason else '' }}" placeholder="Reason for urgent / <24h request">
+      <div id="emergency_reason_wrap" style="display:{{ 'block' if em_checked else 'none' }};margin-top:8px">
+        <input type="text" id="emergency_reason" name="emergency_reason" value="{{ fv.get('emergency_reason') or '' }}" placeholder="Reason for urgent / <24h request">
       </div>
     </div>
   </section>
@@ -307,12 +302,12 @@
     </p>
     <div class="grid g2" style="margin-top:8px">
       <div class="field"><label for="declaration_signed_name">Requestor Signature</label>
-        <input type="text" id="declaration_signed_name" name="declaration_signed_name" value="{{ req.declaration_signed_name if req and req.declaration_signed_name else current_user.name }}"></div>
+        <input type="text" id="declaration_signed_name" name="declaration_signed_name" value="{{ fv.get('declaration_signed_name') or current_user.name }}"></div>
       <div class="field"><label for="declaration_signed_date">Date</label>
-        <input type="date" id="declaration_signed_date" name="declaration_signed_date" value="{{ (req.declaration_signed_date if req and req.declaration_signed_date else today).strftime('%Y-%m-%d') }}"></div>
+        <input type="date" id="declaration_signed_date" name="declaration_signed_date" value="{{ fv.get('declaration_signed_date') or today.strftime('%Y-%m-%d') }}"></div>
     </div>
     <label class="row" style="gap:8px;margin-top:6px;cursor:pointer">
-      <input type="checkbox" id="declaration_accepted" name="declaration_accepted" value="1" {{ 'checked' if req and req.declaration_accepted }} style="width:auto">
+      <input type="checkbox" id="declaration_accepted" name="declaration_accepted" value="1" {{ 'checked' if fv.get('declaration_accepted') == '1' }} style="width:auto">
       <span>I accept the above personal vehicle usage charges on my Employee Account.</span>
     </label>
   </section>
@@ -344,8 +339,14 @@
     </div>
   </section>
 
-  <div class="row">
-    <button class="btn btn-primary">{{ 'Resubmit Request' if editing else 'Submit Vehicle Requisition' }}</button>
+  <div class="row" style="gap:10px;flex-wrap:wrap">
+    <button type="submit" name="submit_action" value="submit" class="btn btn-primary">{{ 'Submit Vehicle Requisition' if (not editing or editing.status == 'draft') else 'Resubmit Request' }}</button>
+    {% if not editing or editing.status == 'draft' %}
+      <button type="submit" name="submit_action" value="draft" class="btn" formnovalidate>Save as Draft</button>
+    {% endif %}
+    {% if not editing %}
+      <a class="btn" href="{{ url_for('vehicle_req.new_request', clear=1) }}" onclick="clearVrClientDraft()">Clear</a>
+    {% endif %}
     <a class="btn" href="{{ url_for('vehicle_req.request_view', req_id=editing.id) if editing else url_for('vehicle_req.my_requests') }}">Cancel</a>
   </div>
 </form>
@@ -523,7 +524,63 @@ document.querySelectorAll('[data-purpose-combo]').forEach(w => initVrCombo(w, VR
 updateTicketRequired();
 
 const VR_IS_FRESH_NEW = {{ 'true' if (not editing and not copy_of and request.method != 'POST') else 'false' }};
-const VR_REQ_TYPE_KEY = {{ ('vr_request_type:' ~ (g.site_id or 'global'))|tojson }};
+const VR_TRACK_SESSION_DRAFT = {{ 'true' if (not editing and not copy_of) else 'false' }};
+const VR_HAS_SERVER_DRAFT = {{ 'true' if has_server_draft else 'false' }};
+const VR_CLEAR_CLIENT_DRAFT = {{ 'true' if clear_client_draft else 'false' }};
+const VR_SYNC_CLIENT_DRAFT = {{ 'true' if sync_client_draft else 'false' }};
+const VR_REQ_TYPE_KEY = {{ ('vr_request_type:' ~ (g.site_id or 'global') ~ ':' ~ current_user.employee_id)|tojson }};
+const VR_DRAFT_STORAGE_KEY = {{ ('vr_form_draft:' ~ (g.site_id or 'global') ~ ':' ~ current_user.employee_id)|tojson }};
+
+function clearVrClientDraft() {
+  try {
+    sessionStorage.removeItem(VR_DRAFT_STORAGE_KEY);
+    sessionStorage.removeItem(VR_REQ_TYPE_KEY);
+  } catch (_) {}
+}
+
+function saveVrClientDraft() {
+  if (!VR_TRACK_SESSION_DRAFT) return;
+  const form = document.getElementById("vrForm");
+  if (!form) return;
+  const payload = {};
+  form.querySelectorAll("input, select, textarea").forEach(el => {
+    const name = el.name;
+    if (!name || name === "_csrf" || name === "submit_action" || el.type === "file") return;
+    if (el.type === "radio") {
+      if (el.checked) payload[name] = el.value;
+    } else if (el.type === "checkbox") {
+      payload[name] = el.checked ? (el.value || "1") : "";
+    } else {
+      payload[name] = el.value;
+    }
+  });
+  try {
+    sessionStorage.setItem(VR_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function restoreVrClientDraft() {
+  if (!VR_IS_FRESH_NEW || VR_HAS_SERVER_DRAFT) return;
+  try {
+    const raw = sessionStorage.getItem(VR_DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    const form = document.getElementById("vrForm");
+    if (!form || !data || typeof data !== "object") return;
+    form.querySelectorAll("input, select, textarea").forEach(el => {
+      const name = el.name;
+      if (!name || !(name in data) || el.type === "file" || name === "_csrf") return;
+      const val = data[name];
+      if (el.type === "radio") {
+        el.checked = (el.value === String(val ?? ""));
+      } else if (el.type === "checkbox") {
+        el.checked = Boolean(val);
+      } else {
+        el.value = val ?? "";
+      }
+    });
+  } catch (_) {}
+}
 
 function toggleReqType() {
   const isPersonal = Boolean(document.querySelector('input[name="request_type"][value="Personal"]')?.checked);
@@ -632,20 +689,35 @@ function toggleReturn() {
   updateTicketRequired();
 }
 document.getElementById("travel_date")?.addEventListener("change", toggleReturn);
-if (VR_IS_FRESH_NEW) {
+if (VR_CLEAR_CLIENT_DRAFT) {
+  clearVrClientDraft();
+}
+if (VR_IS_FRESH_NEW && !VR_HAS_SERVER_DRAFT) {
+  restoreVrClientDraft();
   try {
-    const savedType = sessionStorage.getItem(VR_REQ_TYPE_KEY);
-    if (savedType) {
-      const savedRadio = document.querySelector(`input[name="request_type"][value="${savedType}"]`);
-      if (savedRadio) savedRadio.checked = true;
+    if (!sessionStorage.getItem(VR_DRAFT_STORAGE_KEY)) {
+      const savedType = sessionStorage.getItem(VR_REQ_TYPE_KEY);
+      if (savedType) {
+        const savedRadio = document.querySelector(`input[name="request_type"][value="${savedType}"]`);
+        if (savedRadio) savedRadio.checked = true;
+      }
     }
   } catch (_) {}
 }
 toggleReqType();
 toggleReturn();
+if (VR_SYNC_CLIENT_DRAFT) {
+  saveVrClientDraft();
+}
+if (VR_TRACK_SESSION_DRAFT) {
+  const vrFormEl = document.getElementById("vrForm");
+  vrFormEl?.addEventListener("input", saveVrClientDraft);
+  vrFormEl?.addEventListener("change", saveVrClientDraft);
+}
 function toggleEmergency() {
   const chk = document.getElementById("is_emergency")?.checked;
   document.getElementById("emergency_reason_wrap").style.display = chk ? "block" : "none";
 }
+toggleEmergency();
 </script>
 {% endblock %}

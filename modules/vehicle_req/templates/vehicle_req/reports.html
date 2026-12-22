@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "vehicle_req/_stars.html" import star_badge %}
 {% block title %}Reports · Vehicle Requisition{% endblock %}
 {% block content %}
 {% set heading, active = "Vehicle Requisition Reports", "reports" %}{% include "vehicle_req/_nav.html" %}
@@ -25,7 +26,7 @@
       <td>{{ r.request_type }}</td>
       {% set rt = ratings_map.get(r.applicant_id) if ratings_map is defined else none %}
       <td>{{ r.requestor_name }} ({{ r.employee_code }})
-        <div class="small"><span class="badge {{ 'b-rejected' if rt and rt.rating_label == 'Low' else 'b-approved' }}">{{ rt.rating_label if rt else 'Good' }} ({{ rt.rating_score if rt else 5 }}/5)</span></div>
+        <div class="small">{{ star_badge(rt.rating_score if rt else 5) }}</div>
       </td>
       <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>
       <td>{{ r.pickup_location }} &rarr; {{ r.destination }}</td>

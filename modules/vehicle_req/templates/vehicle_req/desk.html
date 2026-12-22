@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "vehicle_req/_stars.html" import star_badge, avg_star_badge %}
 {% block title %}Admin Desk · Vehicle Requisition{% endblock %}
 {% block content %}
 {% set heading, active = "Vehicle Requisition Desk", "desk" %}{% include "vehicle_req/_nav.html" %}
@@ -24,7 +25,7 @@
         <td>{{ d.driver_phone or '-' }}</td>
         <td>{{ d.vendor_name or '-' }}{% if d.vehicle_no %} · {{ d.vehicle_no }}{% endif %}</td>
         <td>{{ d.total_ratings }}</td>
-        <td><span class="badge {{ 'b-rejected' if d.avg_rating < 3 else 'b-approved' }}">{{ '%.2f'|format(d.avg_rating) }} / 5 ★</span></td>
+        <td>{{ avg_star_badge(d.avg_rating) }}</td>
       </tr>
     {% else %}
       <tr><td colspan="6" class="empty">No driver ratings recorded yet.</td></tr>
@@ -46,7 +47,7 @@
         <td>{{ r.request_type }}</td>
         {% set rt = ratings_map.get(r.applicant_id) if ratings_map is defined else none %}
         <td>{{ r.requestor_name }}
-          {% if rt %}<span class="badge {{ 'b-rejected' if rt.rating_label == 'Low' else 'b-approved' }}" style="font-size:10px;padding:1px 6px;margin-left:4px">{{ rt.rating_label }} ({{ rt.rating_score }}/5)</span>{% endif %}
+          {% if rt %}{{ star_badge(rt.rating_score, compact=True) }}{% endif %}
           <div class="small muted">{{ r.department or '' }}</div>
         </td>
         <td>{{ r.travel_date.strftime('%d %b %Y') }} {{ r.reporting_time.strftime('%I:%M %p') }}</td>

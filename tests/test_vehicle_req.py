@@ -1066,10 +1066,15 @@ def test_user_cancel_cutoff_reason_rating_and_configurable_emails(app, monkeypat
     assert rating.rating_score == 3
     assert rating.cancel_count == 1
 
-    # UI shows Low rating on request view, my-requests, and reports
-    assert "Low (3/5" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_far.id}").get_data(as_text=True)
-    assert "Low (3/5" in as_user(c, "1007").get("/apps/vehicle_req/my-requests").get_data(as_text=True)
-    assert "Low (3/5)" in as_user(c, "1004").get("/apps/vehicle_req/reports").get_data(as_text=True)
+    # UI shows stars only (no Low/High text or (3/5 · 1 cancelled) text) on request view, my-requests, and reports
+    rv_html = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_far.id}").get_data(as_text=True)
+    mr_html = as_user(c, "1007").get("/apps/vehicle_req/my-requests").get_data(as_text=True)
+    rp_html = as_user(c, "1004").get("/apps/vehicle_req/reports").get_data(as_text=True)
+    for page_html in (rv_html, mr_html, rp_html):
+        assert "★★★" in page_html and "☆☆" in page_html
+        assert "(3/5" not in page_html
+        assert "1 cancelled" not in page_html
+        assert "Low (" not in page_html
 
     # Configured cancellation email went to Admin Desk (1004 -> emp1004@example.com) + reception + transportdesk, NOT approvers
     cancel_mails = [m for m in sent if "Cancelled" in m["subject"]]
@@ -1082,7 +1087,9 @@ def test_user_cancel_cutoff_reason_rating_and_configurable_emails(app, monkeypat
     appr_emp = db.session.get(Employee, "1006")
     assert appr_emp.email.lower() not in recips
     assert "Client meeting rescheduled" in cancel_mails[0]["plain"]
-    assert "Low (3/5)" in cancel_mails[0]["plain"]
+    assert "★★★☆☆" in cancel_mails[0]["plain"]
+    assert "(3/5" not in cancel_mails[0]["plain"]
+    assert "Low" not in cancel_mails[0]["plain"]
 
 
 def test_trip_completion_email_rating_and_driver_ratings(app, monkeypatch):
@@ -1284,6 +1291,96 @@ def test_requestor_can_complete_and_rate_after_trip_starts(app, monkeypatch):
     assert vr_after.admin_rating == 5 and vr_after.driver_rating == 4
     drv = VehicleDriverRating.query.filter_by(site_id=site_jgd.id, vehicle_source="company", driver_name="Mahesh Driver").one()
     assert drv.avg_rating == 4.0 and drv.total_ratings == 1
+
+
+def test_session_data_preserved_on_error_and_save_draft_workflow(app):
+    """Validation errors preserve form data & save it in session; Save as Draft creates, edits, submits, and deletes drafts."""
+    c = app.test_client()
+
+    # 1. Submitting with an error (Personal without declaration accepted, or Return without return time)
+    bad = _vr_payload(
+        days_ahead=4,
+        contact_no="9988776655",
+        purpose="Port visit inspection",
+        pickup_location="SS1 Gate (Jaigarh)",
+        destination="Ratnagiri Railway Station (Ratnagiri)",
+        trip_kind="Round Trip",
+        return_time="08:00",  # error: before 09:00 departure
+        passenger_count="3",
+        passenger_names="A, B, C",
+        transit_details="Train 10111",
+    )
+    err_res = as_user(c, "1007").post("/apps/vehicle_req/new", data=bad, follow_redirects=False)
+    assert err_res.status_code == 200
+    err_html = err_res.get_data(as_text=True)
+    assert "after departure reporting time" in err_html
+    assert 'value="9988776655"' in err_html
+    assert 'value="Port visit inspection"' in err_html
+    assert 'value="3"' in err_html
+    assert 'value="A, B, C"' in err_html
+    assert 'value="08:00"' in err_html
+
+    # Reloading /new preserves the unsaved values from Flask session
+    reload_html = c.get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert 'value="9988776655"' in reload_html
+    assert 'value="Port visit inspection"' in reload_html
+    assert 'value="A, B, C"' in reload_html
+
+    # ?clear=1 clears the session draft
+    cleared_html = c.get("/apps/vehicle_req/new?clear=1", follow_redirects=True).get_data(as_text=True)
+    assert 'value="9988776655"' not in cleared_html
+    assert 'value="Port visit inspection"' not in cleared_html
+
+    # 2. Save as Draft with incomplete fields (no travel_date, no reporting_time, no destination)
+    draft_post = as_user(c, "1007").post("/apps/vehicle_req/new", data={
+        "submit_action": "draft",
+        "request_type": "Official",
+        "trip_kind": "Single Trip",
+        "contact_no": "9123456789",
+        "purpose": "Incomplete draft trip",
+        "pickup_location": "SS1 Gate (Jaigarh)",
+        "passenger_count": "2",
+    }, follow_redirects=False)
+    assert draft_post.status_code == 302
+    draft = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert draft.status == "draft"
+    assert draft.purpose == "Incomplete draft trip"
+
+    # Visible in My Requests, NOT in Reports
+    my_html = as_user(c, "1007").get("/apps/vehicle_req/my-requests").get_data(as_text=True)
+    assert draft.req_no in my_html and "Edit &amp; Submit" in my_html
+    rep_html = as_user(c, "1004").get("/apps/vehicle_req/reports").get_data(as_text=True)
+    assert draft.req_no not in rep_html
+
+    # Opening Draft for edit keeps blank date/time empty instead of showing 1900 placeholder
+    edit_html = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{draft.id}/edit").get_data(as_text=True)
+    assert 'value="Incomplete draft trip"' in edit_html
+    assert 'value="9123456789"' in edit_html
+    assert 'value="1900-01-01"' not in edit_html
+
+    # Submit the completed draft
+    d_ok = (datetime.now() + timedelta(days=5)).date().strftime("%Y-%m-%d")
+    sub_res = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{draft.id}/edit", data=_vr_payload(
+        days_ahead=5, purpose="Finalized draft trip", contact_no="9123456789",
+    ), follow_redirects=False)
+    assert sub_res.status_code == 302
+    db.session.expire_all()
+    submitted = db.session.get(VehicleRequest, draft.id)
+    assert submitted.status in ("pending", "approved")
+    assert submitted.purpose == "Finalized draft trip"
+
+    # 3. Create another draft and delete it
+    as_user(c, "1007").post("/apps/vehicle_req/new", data={
+        "submit_action": "draft",
+        "request_type": "Official",
+        "trip_kind": "Single Trip",
+        "purpose": "Disposable draft",
+    })
+    d2 = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert d2.status == "draft"
+    del_res = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{d2.id}/delete-draft", follow_redirects=False)
+    assert del_res.status_code == 302
+    assert db.session.get(VehicleRequest, d2.id) is None
 
 
 
