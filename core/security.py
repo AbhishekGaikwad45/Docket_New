@@ -10,9 +10,6 @@ from core.models import Employee, ensure_employee_sites_ready
 OPEN_ENDPOINTS = {
     "auth.login", "auth.send_otp", "auth.verify_otp", "auth.password_login",
     "main.email_approval_action", "main.api_approval_decide",
-    "guest_house.arrangement_email_action",
-    "vehicle_req.arrangement_email_action",
-    "vehicle_req.trip_feedback",
     "static", "favicon",
     "site_sync.push_employees",  # checks its own per-site key
 }
@@ -62,16 +59,21 @@ def init_app(app):
             g.site_id = g.site.id if g.site else None
 
             req_sid = request.args.get("site_id", type=int) if request.method == "GET" else None
-            if req_sid and request.endpoint in ("guest_house.desk", "guest_house.arrange", "guest_house.request_view"):
-                target_site = db.session.get(Site, req_sid)
-                if target_site and target_site.is_active:
-                    from core.access import can
-                    if (g.user.is_superadmin or g.user.belongs_to_site(target_site.id)
-                            or can(g.user, "guest_house", "desk", site_id=target_site.id)
-                            or can(g.user, "guest_house", "admin", site_id=target_site.id)):
-                        session["active_site_id"] = target_site.id
-                        g.site = target_site
-                        g.site_id = target_site.id
+            if req_sid and request.endpoint:
+                from core.registry import APPS
+                matched_app = next(
+                    (a for a in APPS.values() if request.endpoint in (a.site_switch_endpoints or ())),
+                    None,
+                )
+                if matched_app:
+                    target_site = db.session.get(Site, req_sid)
+                    if target_site and target_site.is_active:
+                        from core.access import can
+                        if (g.user.is_superadmin or g.user.belongs_to_site(target_site.id)
+                                or any(can(g.user, matched_app.code, p, site_id=target_site.id) for p in matched_app.site_switch_perms)):
+                            session["active_site_id"] = target_site.id
+                            g.site = target_site
+                            g.site_id = target_site.id
         else:
             g.site = None
             g.site_id = None
@@ -139,10 +141,12 @@ def permission_required(app_code, *perms):
         @wraps(view)
         def wrapped(*args, **kwargs):
             from core.access import can
-            from core.registry import is_app_enabled_for_site
+            from core.registry import APPS, is_app_enabled_for_site
             if not any(can(g.user, app_code, p) for p in perms):
                 abort(403)
-            if not is_app_enabled_for_site(app_code, g.get("site_id")) and not (app_code not in ("guest_house", "vehicle_req", "vehicle_gatepass") and can(g.user, app_code, "admin")):
+            appdef = APPS.get(app_code)
+            strict = appdef.strict_site_enablement if appdef else True
+            if not is_app_enabled_for_site(app_code, g.get("site_id")) and not (not strict and can(g.user, app_code, "admin")):
                 flash("This application is not enabled for the selected site.", "error")
                 return redirect(url_for("main.home"))
             return view(*args, **kwargs)

@@ -17,25 +17,28 @@ OPEN_STATUSES = {"pending", "returned", "approved", "arranged"}  # requests stil
 @bp.get("/")
 def home():
     apps = visible_apps(g.user)
-    ext_apps = []
-    if "other_apps" in APPS and is_app_enabled_for_site("other_apps", g.get("site_id")):
-        from modules.other_apps.models import apps_for_user
-        from modules.other_apps.views import _can_manage
-        sid = g.get("site_id")
-        ext_apps = apps_for_user(g.user, sid, include_all_for_admin=_can_manage(g.user, sid))
-    # Red counts = things to act on + unread updates ("approval needed" notes are already counted as tasks).
-    # For vehicle_gatepass, keep the Home tile badge strictly to pending approval requests only.
+    sid = g.get("site_id")
+    extra_ctx = {}
+    home_tile_partials = []
+    for a in APPS.values():
+        if is_app_enabled_for_site(a.code, sid):
+            if a.home_extra_context:
+                extra_ctx.update(a.home_extra_context(g.user, sid) or {})
+            if a.home_tiles_template:
+                home_tile_partials.append(a.home_tiles_template)
+    # Red counts = things to act on + unread updates (optional per app via badge_includes_updates).
     badges = {
         app.code: (
             (app.badge(g.user) if app.badge else 0)
-            if app.code == "vehicle_gatepass"
-            else (app.badge(g.user) if app.badge else 0) + unread(g.user, app.code).filter_by(kind="update").count()
+            + (unread(g.user, app.code).filter_by(kind="update").count() if app.badge_includes_updates else 0)
         )
         for app in apps
     }
-    tasks_badge = len(approvals.pending_for(g.user, site_id=g.get("site_id"))) + unread(g.user).filter_by(kind="update").count()
-    return render_template("home.html", apps=apps, ext_apps=ext_apps, badges=badges, task_count=tasks_badge,
-                           banner=current_app.config["BANNER_TEXT"], banner_url=current_app.config["BANNER_URL"])
+    tasks_badge = len(approvals.pending_for(g.user, site_id=sid)) + unread(g.user).filter_by(kind="update").count()
+    return render_template("home.html", apps=apps, badges=badges, task_count=tasks_badge,
+                           home_tile_partials=home_tile_partials,
+                           banner=current_app.config["BANNER_TEXT"], banner_url=current_app.config["BANNER_URL"],
+                           **extra_ctx)
 
 
 def _my_requests():
@@ -204,9 +207,9 @@ def email_approval_action(token):
         remarks = request.form.get("remarks", "").strip()
         try:
             outcome = approvals.act(task, actor, action, remarks=remarks)
-            if task.app_code in ("guest_house", "vehicle_req"):
-                from core.models import log_activity
-                log_activity(task.app_code, record.id, actor, f"Email action: {action.title()} at {task.label}", remarks)
+            appdef = APPS.get(task.app_code)
+            if appdef and appdef.on_remote_approval_decision:
+                appdef.on_remote_approval_decision(record, task, actor, action, remarks, "email")
             db.session.commit()
             next_step = ""
             if outcome == "pending":
@@ -285,9 +288,9 @@ def api_approval_decide():
     try:
         outcome = approvals.act(task, actor, action, remarks=remarks)
         record = approvals._record(task)
-        if task.app_code == "guest_house":
-            from core.models import log_activity
-            log_activity("guest_house", record.id, actor, f"API action: {action.title()} at {task.label}", remarks)
+        appdef = APPS.get(task.app_code)
+        if appdef and appdef.on_remote_approval_decision:
+            appdef.on_remote_approval_decision(record, task, actor, action, remarks, "api")
         db.session.commit()
         req_no = getattr(record, "req_no", record.approval_title)
         return jsonify({

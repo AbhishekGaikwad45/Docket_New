@@ -373,3 +373,65 @@ def manage():
              .order_by(ExternalApp.sort_order, ExternalApp.name)
              .all()) if site_id else []
     return render_template("other_apps/manage.html", site=site, items=items)
+
+
+def home_extra_context(user, site_id):
+    """Supply ext_apps tiles to core home view."""
+    ext_apps = apps_for_user(user, site_id, include_all_for_admin=_can_manage(user, site_id)) if (user and site_id) else []
+    return {"ext_apps": ext_apps}
+
+
+def employee_edit_context(emp, site_id):
+    """Supply ExternalApp checkboxes to core employee_edit form."""
+    ensure_other_apps_ready()
+    ext_apps = (ExternalApp.query
+                .filter_by(site_id=site_id, is_active=True)
+                .order_by(ExternalApp.sort_order, ExternalApp.name)
+                .all()) if site_id else []
+    ext_direct_ids, ext_inherited_ids = set(), set()
+    if emp and ext_apps:
+        grants = ExternalAppGrant.query.filter(
+            ExternalAppGrant.external_app_id.in_([a.id for a in ext_apps])
+        ).all()
+        for gr in grants:
+            if gr.subject_type == "employee" and gr.subject_value == emp.employee_id:
+                ext_direct_ids.add(gr.external_app_id)
+            elif gr.matches(emp):
+                ext_inherited_ids.add(gr.external_app_id)
+    return {
+        "ext_apps": ext_apps,
+        "ext_direct_ids": ext_direct_ids,
+        "ext_inherited_ids": ext_inherited_ids,
+    }
+
+
+def on_employee_edit_save(emp, form, site_id):
+    """Persist per-employee ExternalApp ticks submitted from admin.employee_edit."""
+    if form.get("has_other_apps_section") == "1":
+        picked_ids = {int(x) for x in form.getlist("other_app_ids") if str(x).isdigit()}
+        _sync_employee_app_grants(emp.employee_id, site_id, picked_ids)
+
+
+def admin_apps_context(site_id):
+    items = (ExternalApp.query
+             .filter_by(site_id=site_id)
+             .order_by(ExternalApp.sort_order, ExternalApp.name)
+             .all()) if site_id else []
+    return {"items": items}
+
+
+def admin_apps_post(site_id):
+    _handle_manage_post(site_id)
+    return {}
+
+
+def admin_access_context(site_id):
+    emp_id = (request.values.get("employee_id") or "").strip()
+    ctx = _access_context(site_id, emp_id)
+    ctx.pop("departments", None)
+    return ctx
+
+
+def admin_access_post(site_id):
+    _, target_emp_id = _handle_access_post(site_id)
+    return {"employee_id": target_emp_id} if target_emp_id else {}

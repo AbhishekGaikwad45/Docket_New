@@ -1,15 +1,52 @@
 from core.registry import AppDef, is_app_enabled_for_site
 
-from .views import CODE, approval_record, badge, bp, on_approval, user_requests
+from .views import (
+    CODE,
+    _config_approvals_context,
+    _handle_config_approvals_post,
+    _handle_config_settings_post,
+    _seed_demo,
+    approval_record,
+    badge,
+    bp,
+    on_approval,
+    user_requests,
+)
+
+VEHICLE_GATEPASS_ICON_SVG = (
+    '<svg viewBox="0 0 120 120" aria-hidden="true">'
+    '<rect x="18" y="44" width="58" height="34" rx="6" fill="#4f46e5"/>'
+    '<path d="M76 54h18l10 12v12H76V54z" fill="#6366f1"/>'
+    '<rect x="80" y="58" width="14" height="9" rx="2" fill="#e0e7ff"/>'
+    '<circle cx="36" cy="82" r="10" fill="#1e293b"/><circle cx="36" cy="82" r="4" fill="#cbd5e1"/>'
+    '<circle cx="88" cy="82" r="10" fill="#1e293b"/><circle cx="88" cy="82" r="4" fill="#cbd5e1"/>'
+    '<rect x="16" y="26" width="88" height="8" rx="4" fill="#f59e0b"/>'
+    '<rect x="26" y="26" width="14" height="8" fill="#fff"/><rect x="54" y="26" width="14" height="8" fill="#fff"/>'
+    '<circle cx="90" cy="86" r="15" fill="#facc15" stroke="#1e293b" stroke-width="2.5"/>'
+    '<path d="M84 86l4 4 8-8" stroke="#1e293b" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    '</svg>'
+)
 
 APP = AppDef(
     code=CODE,
     name="Vehicle Gatepass",
     icon="vehicle_gatepass",
+    icon_svg=VEHICLE_GATEPASS_ICON_SVG,
     description="Site-wise Vehicle Gatepass requests, document verification, approvals & circular sticker print.",
     blueprint=bp,
     home_endpoint="vehicle_gatepass.index",
     is_visible=lambda emp, sid: is_app_enabled_for_site(CODE, sid),
+    default_enabled_site_codes=("5110", "5130"),
+    show_emp_access_tab=False,
+    approvals_tab_label="Approvals",
+    strict_email_grants=True,
+    center_settings_form=True,
+    badge_includes_updates=False,
+    custom_approvals_template="vehicle_gatepass/_config_approvals.html",
+    custom_approvals_context=_config_approvals_context,
+    on_approvals_post=_handle_config_approvals_post,
+    on_settings_save=_handle_config_settings_post,
+    seed_demo=_seed_demo,
     permissions={
         "approver": "Gatepass Approver - review uploaded files, approve (set Valid Till) or reject requests",
         "security": "Gate Security - view approved passes & inspect documents",

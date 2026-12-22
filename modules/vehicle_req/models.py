@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import inspect, text
 
 from core.db import db
+from core.fleet import Vehicle, ensure_location_ticket_ready
 
 REQUEST_TYPES = ("Official", "Personal")
 PERSONAL_FOR_OPTIONS = ("Self", "Someone Else")
@@ -223,7 +224,7 @@ class VehicleRequest(db.Model):
 
     applicant = db.relationship("Employee", foreign_keys=[applicant_id])
     site = db.relationship("core.models.Site")
-    vehicle = db.relationship("modules.guest_house.models.Vehicle", foreign_keys=[vehicle_id])
+    vehicle = db.relationship(Vehicle, foreign_keys=[vehicle_id])
     arranged_by = db.relationship("Employee", foreign_keys=[arranged_by_id])
     arrangement_approved_by = db.relationship("Employee", foreign_keys=[arrangement_approved_by_id])
 
@@ -383,7 +384,6 @@ def vr_vehicle_conflicts(vehicle_id, start_dt, end_dt, exclude_vr_id=None):
 def ensure_vr_table_ready():
     """Ensure vr_requests and vr_purposes exist and carry latest columns on older databases."""
     try:
-        from modules.guest_house.models import ensure_location_ticket_ready
         ensure_location_ticket_ready()
         insp = inspect(db.engine)
         for tbl in (

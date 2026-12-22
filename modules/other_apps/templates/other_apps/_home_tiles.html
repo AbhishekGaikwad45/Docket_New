@@ -1,0 +1,28 @@
+{% from "other_apps/_ext_icons.html" import external_app_icon %}
+{% for ext in ext_apps|default([]) %}
+  {% set tile_icon %}
+    {% if ext.icon_file %}
+      <img src="{{ url_for('other_apps.app_icon', filename=ext.icon_file) }}" alt="{{ ext.name }}" style="width:120px;height:120px;object-fit:contain;border-radius:12px;position:relative;z-index:1;display:block;">
+    {% else %}
+      {{ external_app_icon(ext.name, ext.code, ext.color) }}
+    {% endif %}
+  {% endset %}
+  {% if ext.launch_url %}
+  {% if (ext.open_mode or 'iframe') == 'new_tab' %}
+  <a class="tile" href="{{ ext.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
+    <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
+    {{ ext.name }}
+  </a>
+  {% else %}
+  <a class="tile" href="{{ url_for('other_apps.open_app', app_id=ext.id) }}" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
+    <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
+    {{ ext.name }}
+  </a>
+  {% endif %}
+  {% else %}
+  <span class="tile tile-off" title="URL not configured yet" data-name="{{ ext.name|lower }}">
+    <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
+    {{ ext.name }}
+  </span>
+  {% endif %}
+{% endfor %}

@@ -1,15 +1,53 @@
 from core.registry import AppDef, is_app_enabled_for_site
 
-from .views import CODE, approval_record, badge, bp, on_approval, user_requests
+from .views import (
+    CODE,
+    _admin_access_context,
+    _handle_access_post,
+    _on_remote_approval_decision,
+    _seed_demo,
+    approval_record,
+    badge,
+    bp,
+    get_applicant_hierarchy,
+    on_approval,
+    user_requests,
+)
+
+GUEST_HOUSE_ICON_SVG = (
+    '<svg viewBox="0 0 120 120" aria-hidden="true">'
+    '<rect x="24" y="52" width="66" height="52" rx="4" fill="#0ea5e9"/>'
+    '<rect x="24" y="52" width="66" height="10" fill="#0284c7"/>'
+    '<path d="M14 56 57 20l43 36z" fill="#f97316"/>'
+    '<path d="M57 20l43 36H84z" fill="#ea580c"/>'
+    '<rect x="33" y="68" width="14" height="13" rx="2" fill="#e0f2fe"/>'
+    '<rect x="66" y="68" width="14" height="13" rx="2" fill="#e0f2fe"/>'
+    '<rect x="49" y="78" width="16" height="26" rx="2" fill="#075985"/>'
+    '<circle cx="61" cy="92" r="1.8" fill="#fde68a"/>'
+    '<circle cx="94" cy="88" r="14" fill="#fbbf24"/>'
+    '<circle cx="94" cy="88" r="5" fill="#fff"/>'
+    '<path d="M94 93v14m0-5h5" stroke="#b45309" stroke-width="3.5" stroke-linecap="round"/>'
+    '</svg>'
+)
 
 APP = AppDef(
     code=CODE,
     name="Guest Requisition Form",
     icon="guest_house",
+    icon_svg=GUEST_HOUSE_ICON_SVG,
     description="Guest requisition: stay, hotel, vehicle, food and tickets for visitors.",
     blueprint=bp,
     home_endpoint="guest_house.index",
     is_visible=lambda emp, sid: is_app_enabled_for_site(CODE, sid),
+    open_endpoints=("guest_house.arrangement_email_action",),
+    site_switch_endpoints=("guest_house.desk", "guest_house.arrange", "guest_house.request_view"),
+    site_default_enabled=True,
+    custom_access_template="guest_house/_config_access.html",
+    custom_access_context=_admin_access_context,
+    on_access_post=_handle_access_post,
+    on_remote_approval_decision=_on_remote_approval_decision,
+    approval_cc_people=get_applicant_hierarchy,
+    seed_demo=_seed_demo,
     permissions={
         "desk": "Admin desk - allocate rooms, hotels, vehicles, food & tickets; check guests in/out",
         "adminhead": "Admin Head - approve arrangements before confirmation",

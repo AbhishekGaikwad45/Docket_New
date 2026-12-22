@@ -32,16 +32,14 @@ from core import approvals
 from core.access import can, holder_emails, holders
 from core.db import db
 from core.mail import send_mail
+from core.fleet import LOCATION_MASTER_SPEC, VEHICLE_MASTER_SPEC, Location, Vehicle, ensure_location_ticket_ready
 from core.models import Activity, ApprovalTask, Employee, Notification, log_activity
 from core.notify import mark_read, notify
 from core.registry import get_setting, is_app_enabled_for_site
 from core.security import permission_required
 from modules.guest_house.models import (
     GuestRequest,
-    Location,
     Trip,
-    Vehicle,
-    ensure_location_ticket_ready,
     vehicle_conflicts,
 )
 
@@ -1810,11 +1808,10 @@ def masters_index():
 @bp.route("/masters/<kind>", methods=["GET", "POST"])
 @P("masters", "desk")
 def masters(kind):
-    from modules.guest_house.views import MASTERS as GH_MASTERS
-    gh_loc_model, gh_loc_title, gh_loc_fields = GH_MASTERS["locations"]
+    loc_model, loc_title, loc_fields = LOCATION_MASTER_SPEC
     vr_masters = {
-        "vehicles": GH_MASTERS["vehicles"],
-        "locations": (gh_loc_model, gh_loc_title, list(gh_loc_fields) + [
+        "vehicles": VEHICLE_MASTER_SPEC,
+        "locations": (loc_model, loc_title, list(loc_fields) + [
             ("ticket_required", "Ticket Required", "bool", False),
         ]),
         "round-trip-destinations": (RoundTripDestination, "Round Trip Destinations", [
@@ -1936,3 +1933,24 @@ def reports():
                         headers={"Content-Disposition": f'attachment; filename="vehicle_requisitions_{from_d}_{to_d}.csv"'})
 
     return render_template("vehicle_req/reports.html", rows=rows, from_d=from_d, to_d=to_d, req_type=req_type, ratings_map=ratings_map)
+
+
+def _on_remote_approval_decision(record, task, actor, action, remarks, source):
+    if source == "email":
+        log_activity(CODE, record.id, actor, f"Email action: {action.title()} at {task.label}", remarks)
+
+
+def _on_settings_save(app_def, site_id):
+    if request.form.get("allow_official") != "1" and request.form.get("allow_personal") != "1":
+        flash("Select at least one Request Type (Official or Personal).", "error")
+        return False
+    return None
+
+
+def _seed_demo():
+    """Ensure default 'use -> all' grant exists for every active site."""
+    from core.models import AppGrant, Site
+
+    for site in Site.query.filter_by(is_active=True).order_by(Site.id).all():
+        if not AppGrant.query.filter_by(site_id=site.id, app_code=CODE, permission="use").first():
+            db.session.add(AppGrant(site_id=site.id, app_code=CODE, permission="use", subject_type="all", subject_value=""))

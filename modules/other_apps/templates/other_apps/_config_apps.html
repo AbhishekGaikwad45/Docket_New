@@ -1,0 +1,7 @@
+<div style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+  <div style="font-size:15px;color:var(--text);font-weight:600">
+    Applications configured for Site: <span class="badge b-arranged" style="font-size:13px;padding:3px 8px">{{ g.site.name if g.site else 'No site selected' }}</span>
+  </div>
+  <div class="small muted">Switch active site from the top bar to configure another site.</div>
+</div>
+{% include "other_apps/_manage_body.html" %}

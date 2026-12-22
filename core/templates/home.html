@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_icons.html" import icon, external_app_icon %}
+{% from "_icons.html" import icon %}
 {% block title %}My Access{% endblock %}
 {% block main_class %}{% endblock %}
 {% block content %}
@@ -20,39 +20,15 @@
       {% if task_count %}<span class="tile-badge" aria-label="{{ task_count }} pending">{{ task_count }}</span>{% endif %}</div>
     Requests &amp; Tasks
   </a>
-  {% for app in apps if app.code != 'other_apps' %}
+  {% for app in apps if app.show_home_tile %}
     <a class="tile" href="{{ url_for(app.home_endpoint) }}" title="{{ app.description }}" data-name="{{ app.name|lower }}">
-      <div class="tile-wrap"><div class="tile-box">{{ icon(app.icon) }}</div>
+      <div class="tile-wrap"><div class="tile-box">{{ app.icon_svg|safe if app.icon_svg else icon(app.icon) }}</div>
         {% if badges[app.code] %}<span class="tile-badge">{{ badges[app.code] }}</span>{% endif %}</div>
       {{ app.name }}
     </a>
   {% endfor %}
-  {% for ext in ext_apps %}
-    {% set tile_icon %}
-      {% if ext.icon_file %}
-        <img src="{{ url_for('other_apps.app_icon', filename=ext.icon_file) }}" alt="{{ ext.name }}" style="width:120px;height:120px;object-fit:contain;border-radius:12px;position:relative;z-index:1;display:block;">
-      {% else %}
-        {{ external_app_icon(ext.name, ext.code, ext.color) }}
-      {% endif %}
-    {% endset %}
-    {% if ext.launch_url %}
-    {% if (ext.open_mode or 'iframe') == 'new_tab' %}
-    <a class="tile" href="{{ ext.launch_url }}" target="_blank" rel="noopener noreferrer" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
-      <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
-      {{ ext.name }}
-    </a>
-    {% else %}
-    <a class="tile" href="{{ url_for('other_apps.open_app', app_id=ext.id) }}" title="{{ ext.display_url }}" data-launch-url="{{ ext.launch_url }}" data-name="{{ (ext.name ~ ' ' ~ ext.display_url)|lower }}">
-      <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
-      {{ ext.name }}
-    </a>
-    {% endif %}
-    {% else %}
-    <span class="tile tile-off" title="URL not configured yet" data-name="{{ ext.name|lower }}">
-      <div class="tile-wrap"><div class="tile-box">{{ tile_icon }}</div></div>
-      {{ ext.name }}
-    </span>
-    {% endif %}
+  {% for tpl in home_tile_partials %}
+    {% include tpl %}
   {% endfor %}
   {% if current_user.is_superadmin or app_admin_anywhere() %}
   <a class="tile" href="{{ url_for('admin.index') }}" data-name="administration">

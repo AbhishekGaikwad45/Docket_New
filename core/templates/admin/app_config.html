@@ -89,32 +89,21 @@
 {% block content %}
 {% set heading, active = app.name ~ " - configuration", "apps" %}{% include "admin/_nav.html" %}
 <nav class="tabs">
-  {% if app.code == 'other_apps' %}
-    <a href="?tab=apps" class="{{ 'on' if tab == 'apps' }}">Applications ({{ items|length }})</a>
-    <a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee App Access</a>
+  {% if app.admin_tabs %}
+    {% for tkey, tlabel in app.admin_tabs %}
+      <a href="?tab={{ tkey }}" class="{{ 'on' if tab == tkey }}">{{ tlabel }}</a>
+    {% endfor %}
   {% else %}
     <a href="?tab=access" class="{{ 'on' if tab == 'access' }}">Access</a>
-    {% if app.code != 'vehicle_gatepass' %}<a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee Access</a>{% endif %}
+    {% if app.show_emp_access_tab %}<a href="?tab=emp_access" class="{{ 'on' if tab == 'emp_access' }}">Employee Access</a>{% endif %}
+    {% if app.approval_record or app.custom_approvals_template %}<a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">{{ app.approvals_tab_label }}</a>{% endif %}
+    <a href="?tab=settings" class="{{ 'on' if tab == 'settings' }}">Settings</a>
   {% endif %}
-  {% if app.code == 'vehicle_gatepass' %}
-    <a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">Approvals</a>
-  {% elif app.approval_record %}<a href="?tab=approvals" class="{{ 'on' if tab == 'approvals' }}">Approval org chart</a>{% endif %}
-  <a href="?tab=settings" class="{{ 'on' if tab == 'settings' }}">Settings</a>
   <span class="spacer"></span><a href="{{ url_for(app.home_endpoint) }}">Open app →</a>
 </nav>
 
-{% if tab == 'apps' and app.code == 'other_apps' %}
-  <div style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-    <div style="font-size:15px;color:var(--text);font-weight:600">
-      Applications configured for Site: <span class="badge b-arranged" style="font-size:13px;padding:3px 8px">{{ g.site.name if g.site else 'No site selected' }}</span>
-    </div>
-    <div class="small muted">Switch active site from the top bar to configure another site.</div>
-  </div>
-  {% include "other_apps/_manage_body.html" %}
-
-{% elif tab == 'emp_access' and app.code == 'other_apps' %}
-  {% set hidden_tab = 'emp_access' %}
-  {% include "other_apps/_access_body.html" %}
+{% if tab in app.extra_admin_tabs and app.extra_admin_tabs[tab].get('template') %}
+  {% include app.extra_admin_tabs[tab]['template'] %}
 
 {% elif tab == 'emp_access' %}
 <div style="margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
@@ -264,143 +253,12 @@ function toggleModEmps(checked) {
 {% endfor %}
 </div>
 
-{% if app.code == 'guest_house' %}
-<h2 style="margin-top:28px;margin-bottom:6px">Arrangement Notification Recipients <span style="font-size:13.5px;font-weight:normal;color:var(--muted)">· {{ g.site.name if g.site else 'All sites' }}</span></h2>
-<p class="help" style="margin-bottom:16px">Configure who gets notified when arrangements are confirmed. <b>Reception</b> receives notification on <i>every</i> confirmed arrangement. <b>Guest House Owners</b> and <b>Hotels</b> receive notification <i>only when their specific property is booked</i>.</p>
-
-<div class="grid g2">
-  <!-- Reception Card -->
-  <div class="card" style="border-left:4px solid var(--accent)">
-    <h3>Reception (Every Arrangement)</h3>
-    <div class="small muted" style="margin-bottom:10px">Notified with complete details whenever any arrangement for {{ g.site.name if g.site else 'this site' }} is confirmed.</div>
-    {% for gr in grants.get('reception', []) %}
-      <form method="post" class="row" style="justify-content:space-between;border-bottom:1px solid var(--border);padding:6px 0">
-        <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="remove" value="{{ gr.id }}">
-        <span>{{ who(gr) }}</span>
-        <button class="btn-link small">remove</button>
-      </form>
-    {% else %}
-      <p class="muted small">No reception recipients configured for this site yet.</p>
-    {% endfor %}
-    <form method="post" class="row grant-row" style="margin-top:10px">
-      <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="permission" value="reception">
-      <select name="subject_type" data-switch=".grant-row" style="width:130px">
-        {% for k, v in subject_types.items() %}<option value="{{ k }}" {{ 'selected' if k == 'email' }}>{{ v }}</option>{% endfor %}
-      </select>
-      <span data-when="employee" style="flex:1"><input type="text" name="employee_id" data-emp placeholder="Name or ID"></span>
-      <span data-when="department" style="flex:1"><select name="department">{% for d in departments %}<option>{{ d }}</option>{% endfor %}</select></span>
-      <span data-when="email" style="flex:1"><input type="email" name="email" placeholder="reception@company.com"></span>
-      <span data-when="all" style="flex:1" class="muted small">every active employee</span>
-      <button class="btn btn-sm">Add Recipient</button>
-    </form>
-  </div>
-
-  <!-- Guest House Owners & Caretakers -->
-  <div class="card" style="border-left:4px solid #10b981">
-    <h3>Guest House Owners / Caretakers</h3>
-    <div class="small muted" style="margin-bottom:10px">Notified <b>only when their guest house is booked</b> in an arrangement.</div>
-    {% for gh in guest_houses %}
-      <div style="background:var(--subtle);padding:10px;border-radius:6px;margin-bottom:12px;border:1px solid var(--border)">
-        <div style="font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center">
-          <span>🏠 {{ gh.name }} {% if gh.location %}<span class="muted small font-normal">({{ gh.location }})</span>{% endif %}</span>
-          <span class="badge b-pending">{{ gh.rooms|length }} rooms</span>
-        </div>
-        
-        <form method="post" class="row" style="margin-top:6px;gap:8px">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="gh_id" value="{{ gh.id }}">
-          <span class="small muted" style="white-space:nowrap">Primary Email:</span>
-          <input type="email" name="gh_email" value="{{ gh.email or '' }}" placeholder="caretaker@guesthouse.com" style="flex:1;font-size:12px">
-          <button class="btn btn-sm">Save</button>
-        </form>
-
-        {% set gh_perm = 'notify_gh_' ~ gh.id %}
-        {% set extra_grants = grants.get(gh_perm, []) %}
-        {% if extra_grants %}
-          <div style="margin-top:6px;font-size:12px">
-            <b>Additional Recipients:</b>
-            {% for gr in extra_grants %}
-              <form method="post" class="row" style="justify-content:space-between;padding:2px 0">
-                <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="remove" value="{{ gr.id }}">
-                <span>{{ who(gr) }}</span>
-                <button class="btn-link small" style="font-size:11px">remove</button>
-              </form>
-            {% endfor %}
-          </div>
-        {% endif %}
-
-        <form method="post" class="row grant-row-gh-{{ gh.id }}" style="margin-top:6px;gap:6px">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="permission" value="{{ gh_perm }}">
-          <select name="subject_type" data-switch=".grant-row-gh-{{ gh.id }}" style="width:110px;font-size:12px">
-            <option value="email" selected>Email</option>
-            <option value="employee">Employee</option>
-          </select>
-          <span data-when="email" style="flex:1"><input type="email" name="email" placeholder="extra.recipient@domain.com" style="font-size:12px"></span>
-          <span data-when="employee" style="flex:1"><input type="text" name="employee_id" data-emp placeholder="Name or ID" style="font-size:12px"></span>
-          <button class="btn btn-sm" style="font-size:11px">+ Add</button>
-        </form>
-      </div>
-    {% else %}
-      <p class="muted small">No guest houses registered for this site.</p>
-    {% endfor %}
-  </div>
-
-  <!-- Hotels Section -->
-  <div class="card" style="border-left:4px solid #f59e0b">
-    <h3>Hotel Owners / Contacts</h3>
-    <div class="small muted" style="margin-bottom:10px">Notified <b>only when their hotel is booked</b> in an arrangement.</div>
-    {% for h in hotels %}
-      <div style="background:var(--subtle);padding:10px;border-radius:6px;margin-bottom:12px;border:1px solid var(--border)">
-        <div style="font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center">
-          <span>🏨 {{ h.name }} {% if h.city %}<span class="muted small font-normal">({{ h.city }})</span>{% endif %}</span>
-          {% if h.contact_person %}<span class="small muted">{{ h.contact_person }}</span>{% endif %}
-        </div>
-
-        <form method="post" class="row" style="margin-top:6px;gap:8px">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="hotel_id" value="{{ h.id }}">
-          <span class="small muted" style="white-space:nowrap">Primary Email:</span>
-          <input type="email" name="hotel_email" value="{{ h.email or '' }}" placeholder="reservations@hotel.com" style="flex:1;font-size:12px">
-          <button class="btn btn-sm">Save</button>
-        </form>
-
-        {% set h_perm = 'notify_hotel_' ~ h.id %}
-        {% set extra_h_grants = grants.get(h_perm, []) %}
-        {% if extra_h_grants %}
-          <div style="margin-top:6px;font-size:12px">
-            <b>Additional Recipients:</b>
-            {% for gr in extra_h_grants %}
-              <form method="post" class="row" style="justify-content:space-between;padding:2px 0">
-                <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="remove" value="{{ gr.id }}">
-                <span>{{ who(gr) }}</span>
-                <button class="btn-link small" style="font-size:11px">remove</button>
-              </form>
-            {% endfor %}
-          </div>
-        {% endif %}
-
-        <form method="post" class="row grant-row-h-{{ h.id }}" style="margin-top:6px;gap:6px">
-          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-          <input type="hidden" name="permission" value="{{ h_perm }}">
-          <select name="subject_type" data-switch=".grant-row-h-{{ h.id }}" style="width:110px;font-size:12px">
-            <option value="email" selected>Email</option>
-            <option value="employee">Employee</option>
-          </select>
-          <span data-when="email" style="flex:1"><input type="email" name="email" placeholder="extra.hotel@domain.com" style="font-size:12px"></span>
-          <span data-when="employee" style="flex:1"><input type="text" name="employee_id" data-emp placeholder="Name or ID" style="font-size:12px"></span>
-          <button class="btn btn-sm" style="font-size:11px">+ Add</button>
-        </form>
-      </div>
-    {% else %}
-      <p class="muted small">No hotels registered.</p>
-    {% endfor %}
-  </div>
-</div>
+{% if app.custom_access_template %}
+  {% include app.custom_access_template %}
 {% endif %}
 
-{% elif tab == 'approvals' and app.code == 'vehicle_gatepass' %}
-{% include "vehicle_gatepass/_config_approvals.html" %}
+{% elif tab == 'approvals' and app.custom_approvals_template %}
+  {% include app.custom_approvals_template %}
 
 {% elif tab == 'approvals' %}
 <div class="org-workspace">
@@ -493,7 +351,7 @@ function toggleModEmps(checked) {
 </dialog>
 
 {% else %}
-<form method="post" class="card" style="max-width:760px{{ ';margin:0 auto' if app.code == 'vehicle_gatepass' }}">
+<form method="post" class="card" style="max-width:760px{{ ';margin:0 auto' if app.center_settings_form }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <div style="margin-bottom:14px;font-size:14px;font-weight:600">
     Settings for Site: <span class="badge b-arranged" style="font-size:12.5px;padding:3px 8px">{{ g.site.name if g.site else 'Global' }}</span>
@@ -511,12 +369,10 @@ function toggleModEmps(checked) {
           <select name="{{ key }}" style="max-width:160px"><option value="1" {{ 'selected' if settings[key] }}>Yes</option><option value="0" {{ 'selected' if not settings[key] }}>No</option></select>
         {% elif spec.type == 'choice' %}
           <select name="{{ key }}">{% for c in spec.choices %}<option {{ 'selected' if settings[key] == c }}>{{ c }}</option>{% endfor %}</select>
-        {% elif spec.type == 'int' and app.code == 'vehicle_gatepass' %}
-          <input type="number" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min is defined %}min="{{ spec.min }}"{% endif %} {% if spec.max is defined %}max="{{ spec.max }}"{% endif %} style="max-width:260px" required>
-        {% elif app.code == 'vehicle_gatepass' %}
-          <input type="text" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min_len is defined %}required minlength="{{ spec.min_len }}"{% endif %} {% if spec.max_len is defined %}maxlength="{{ spec.max_len }}"{% endif %} {% if spec.pattern is defined %}pattern="{{ spec.pattern[1:-1] if spec.pattern.startswith('^') and spec.pattern.endswith('$') else spec.pattern }}"{% endif %} style="max-width:260px">
+        {% elif spec.type == 'int' %}
+          <input type="number" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min is defined %}min="{{ spec.min }}"{% endif %} {% if spec.max is defined %}max="{{ spec.max }}"{% endif %} {% if spec.min is defined or spec.max is defined %}required{% endif %} style="max-width:260px">
         {% else %}
-          <input type="{{ 'number' if spec.type == 'int' else 'text' }}" name="{{ key }}" value="{{ settings[key] }}" style="max-width:260px">
+          <input type="text" name="{{ key }}" value="{{ settings[key] }}" {% if spec.min_len is defined %}required minlength="{{ spec.min_len }}"{% endif %} {% if spec.max_len is defined %}maxlength="{{ spec.max_len }}"{% endif %} {% if spec.pattern is defined %}pattern="{{ spec.pattern[1:-1] if spec.pattern.startswith('^') and spec.pattern.endswith('$') else spec.pattern }}"{% endif %} style="max-width:260px">
         {% endif %}
       {% endif %}
       {% if spec.help %}<div class="help">{{ spec.help }}</div>{% endif %}

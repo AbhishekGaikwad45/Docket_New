@@ -28,7 +28,7 @@
   <nav class="switcher" id="switcher" aria-label="Applications">
     <a href="{{ url_for('main.tasks') }}">{{ icon('tasks') }}Requests &amp; Tasks</a>
     {% for app in visible_apps(current_user) %}
-      <a href="{{ url_for(app.home_endpoint) }}">{{ icon(app.icon) }}{{ app.name }}</a>
+      <a href="{{ url_for(app.home_endpoint) }}">{{ app.icon_svg|safe if app.icon_svg else icon(app.icon) }}{{ app.name }}</a>
     {% endfor %}
     {% if current_user.is_superadmin or app_admin_anywhere() %}<a href="{{ url_for('admin.index') }}">{{ icon('admin') }}Administration</a>{% endif %}
   </nav>

@@ -7,7 +7,7 @@ from sqlalchemy import event
 
 from app import create_app
 from core.db import db
-from core.demo import seed
+from tests.demo_seed import seed
 from core.models import AppGrant, Employee, Site
 from core.registry import set_setting
 from modules.vehicle_gatepass.models import GatepassRequest, GatepassType

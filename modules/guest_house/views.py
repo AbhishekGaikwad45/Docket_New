@@ -21,10 +21,11 @@ from core.notify import mark_read, notify
 from core.registry import get_setting
 from core.security import permission_required
 
+from core.fleet import LOCATION_MASTER_SPEC, VEHICLE_MASTER_SPEC, Location, Vehicle, ensure_location_ticket_ready
 from .models import (BOOKED, EXPENSES_BY, STATUSES, STAY_TYPES, TRIP_TYPES, VISIT_TYPES,
                      Airport, ExpenseBorneBy, Guest, GuestHouse, GuestRequest,
-                     FoodLocation, Hotel, Location, RailwayStation, Room, Trip, Vehicle, VisitPurpose,
-                     ensure_location_ticket_ready, ensure_visit_purpose_site_ready,
+                     FoodLocation, Hotel, RailwayStation, Room, Trip, VisitPurpose,
+                     ensure_visit_purpose_site_ready,
                      room_board, room_conflicts, vehicle_conflicts)
 
 CODE = "guest_house"
@@ -2225,22 +2226,14 @@ MASTERS = {
         ("name", "Name", "text", True), ("city", "City", "text", False), ("address", "Address", "text", False),
         ("contact_person", "Contact person", "text", False), ("phone", "Phone", "text", False),
         ("email", "Email", "text", False), ("tariff", "Agreed tariff", "text", False)]),
-    "vehicles": (Vehicle, "Vehicles", [
-        ("reg_no", "Registration no.", "text", True), ("model", "Model", "text", False),
-        ("vehicle_type", "Type", ["Sedan", "SUV", "MUV", "Tempo Traveller", "Bus", "Hatchback"], True),
-        ("seats", "Seats", "int", True), ("ownership", "Ownership", ["Company", "Leased", "Pool"], True),
-        ("driver_name", "Driver", "text", False), ("driver_phone", "Driver phone", "text", False)]),
+    "vehicles": VEHICLE_MASTER_SPEC,
     "visit-purposes": (VisitPurpose, "Visit purposes", [
         ("name", "Purpose / Type", "text", True),
         ("description", "Description", "text", False)]),
     "expense-borne-by": (ExpenseBorneBy, "Expenses borne by", [
         ("name", "Name", "text", True),
         ("description", "Description", "text", False)]),
-    "locations": (Location, "Pickup & drop locations", [
-        ("point_name", "Point name", "text", True),
-        ("city", "City", "text", False),
-        ("state", "State", "text", False),
-        ("location_type", "Type", ["Domestic", "Outstation"], True)]),
+    "locations": LOCATION_MASTER_SPEC,
     "food-locations": (FoodLocation, "Food locations", [
         ("name", "Location / Dining name", "text", True),
         ("category", "Category", ["Plant Canteen", "Guest House Dining", "VIP Lounge", "Field Delivery / Site", "Other"], True),
@@ -2436,4 +2429,54 @@ def masters(kind):
         gh_query = gh_query.filter_by(site_id=g.site_id)
     return render_template("guest_house/masters.html", kind=kind, title=title, fields=fields, items=items,
                            editing=editing, masters=MASTERS, guest_houses=gh_query.order_by(GuestHouse.name).all())
+
+
+def _admin_access_context(site_id):
+    """Extra context for Guest House arrangement notification cards in admin.app_config."""
+    gh_q = GuestHouse.query.filter_by(is_active=True)
+    if site_id:
+        gh_q = gh_q.filter((GuestHouse.site_id == site_id) | (GuestHouse.site_id.is_(None)))
+    return {
+        "guest_houses": gh_q.order_by(GuestHouse.name).all(),
+        "hotels": Hotel.query.filter_by(is_active=True).order_by(Hotel.name).all(),
+    }
+
+
+def _handle_access_post(form, site_id):
+    """Handle primary notification email updates for guest houses and hotels."""
+    if form.get("gh_id"):
+        gh = db.session.get(GuestHouse, form.get("gh_id", type=int))
+        if gh:
+            if not g.user.is_superadmin and site_id and gh.site_id and gh.site_id != site_id:
+                abort(403)
+            gh.email = form.get("gh_email", "").strip()
+            flash(f"Updated primary email for {gh.name}.", "success")
+            return True
+    if form.get("hotel_id"):
+        h = db.session.get(Hotel, form.get("hotel_id", type=int))
+        if h:
+            h.email = form.get("hotel_email", "").strip()
+            flash(f"Updated primary email for {h.name}.", "success")
+            return True
+    return None
+
+
+def _on_remote_approval_decision(record, task, actor, action, remarks, source):
+    prefix = "API action" if source == "api" else "Email action"
+    log_activity(CODE, record.id, actor, f"{prefix}: {action.title()} at {task.label}", remarks)
+
+
+def _seed_demo():
+    """Seed site-agnostic default access grants and lookup defaults."""
+    from core.models import AppGrant, Site
+
+    if not AppGrant.query.filter_by(app_code=CODE, permission="use", subject_type="all", subject_value="", site_id=None).first():
+        db.session.add(AppGrant(app_code=CODE, permission="use", subject_type="all", subject_value=""))
+    sites = Site.query.filter_by(is_active=True).order_by(Site.id).all()
+    if sites and not VisitPurpose.query.count():
+        for name in VISIT_TYPES:
+            db.session.add(VisitPurpose(name=name, site_id=sites[0].id))
+    if not ExpenseBorneBy.query.count():
+        for name in EXPENSES_BY:
+            db.session.add(ExpenseBorneBy(name=name))
 

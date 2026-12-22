@@ -7,7 +7,7 @@ import pytest
 
 from app import create_app
 from core.db import db
-from core.demo import seed
+from tests.demo_seed import seed
 from core.models import AppGrant, Employee, Site
 from modules.guest_house.models import Location, Room, Vehicle
 from modules.vehicle_req.models import VehicleRequest

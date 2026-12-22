@@ -1,17 +1,46 @@
 from core.registry import AppDef, is_app_enabled_for_site
 
-from .views import CODE, approval_record, badge, bp, on_approval, user_requests
+from .views import (
+    CODE,
+    _on_remote_approval_decision,
+    _on_settings_save,
+    _seed_demo,
+    approval_record,
+    badge,
+    bp,
+    on_approval,
+    user_requests,
+)
 
+VEHICLE_REQ_ICON_SVG = (
+    '<svg viewBox="0 0 120 120" aria-hidden="true">'
+    '<rect x="14" y="54" width="92" height="34" rx="8" fill="#0284c7"/>'
+    '<path d="M28 54l12-22h36l16 22z" fill="#38bdf8"/>'
+    '<path d="M35 51l9-14h16v14zm29-14h12l10 14H64z" fill="#e0f2fe"/>'
+    '<rect x="16" y="64" width="12" height="8" rx="2" fill="#fde047"/>'
+    '<rect x="92" y="64" width="12" height="8" rx="2" fill="#f97316"/>'
+    '<circle cx="36" cy="88" r="13" fill="#1e293b"/>'
+    '<circle cx="36" cy="88" r="6" fill="#cbd5e1"/>'
+    '<circle cx="84" cy="88" r="13" fill="#1e293b"/>'
+    '<circle cx="84" cy="88" r="6" fill="#cbd5e1"/>'
+    '</svg>'
+)
 
 APP = AppDef(
     code=CODE,
     name="Vehicle Requisition",
     icon="vehicle_req",
+    icon_svg=VEHICLE_REQ_ICON_SVG,
     description="Employee Pick-Up & Drop vehicle requisitions (Official & Personal) with Duty Slip / Ticket download.",
     blueprint=bp,
     home_endpoint="vehicle_req.index",
     is_visible=lambda emp, sid: is_app_enabled_for_site(CODE, sid),
+    open_endpoints=("vehicle_req.arrangement_email_action", "vehicle_req.trip_feedback"),
     chart_fallback_app="guest_house",
+    default_enabled_site_codes=("5110", "5130"),
+    on_remote_approval_decision=_on_remote_approval_decision,
+    on_settings_save=_on_settings_save,
+    seed_demo=_seed_demo,
     permissions={
         "desk": "Admin team - allocate vehicles, driver & duty slip; mark completed",
         "adminhead": "Admin Head - approve vehicle allocation before confirmation",
