@@ -228,7 +228,14 @@ function toggleModEmps(checked) {
       </form>
     {% else %}<p class="muted small">Nobody yet{{ ' (super admins always have it)' if perm == 'admin' }}.</p>{% endfor %}
     {% if perm == 'use' and grants.get('deny_use') %}
-      <div class="small muted" style="margin-top:10px;font-weight:600">Blocked employees (excluded from Everyone/Dept):</div>
+      <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;gap:8px">
+        <span class="small muted" style="font-weight:600">Blocked employees (excluded from Everyone/Dept) ({{ grants.get('deny_use')|length }}):</span>
+        <form method="post" style="margin:0" onsubmit="return confirm('Unblock all {{ grants.get('deny_use')|length }} blocked employees?');">
+          <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+          <input type="hidden" name="unblock_all" value="1">
+          <button type="submit" class="btn btn-sm">Unblock everyone</button>
+        </form>
+      </div>
       {% for gr in grants.get('deny_use', []) %}
         <form method="post" class="row" style="justify-content:space-between;border-bottom:1px solid var(--border);padding:6px 0">
           <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="remove" value="{{ gr.id }}">
@@ -242,7 +249,7 @@ function toggleModEmps(checked) {
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="permission" value="{{ perm }}">
       <select name="subject_type" data-switch=".grant-row" style="width:130px">
         {% for k, v in subject_types.items() %}<option value="{{ k }}" {{ 'selected' if k == 'employee' }}>{{ v }}</option>{% endfor %}</select>
-      <span data-when="employee" style="flex:1"><input type="text" name="employee_id" data-emp placeholder="Name or ID"></span>
+      <span data-when="employee" style="flex:1"><input type="text" name="employee_id" data-emp placeholder="Name, ID, or email@example.com"></span>
       <span data-when="department" style="flex:1"><select name="department">{% for d in departments %}<option>{{ d }}</option>{% endfor %}</select></span>
       <span data-when="email" style="flex:1"><input type="email" name="email" placeholder="name@example.com"></span>
       <span data-when="all" style="flex:1" class="muted small">every active employee</span>

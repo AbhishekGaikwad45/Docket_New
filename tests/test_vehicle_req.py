@@ -98,7 +98,8 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
 
     def fake_send_mail(recipients, subject, plain_body="", html_body=None, sender=None, cc=None, attachments=None):
         rec_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (recipients or [])]
-        sent_emails.append({"recipients": rec_emails, "subject": subject, "plain": plain_body or "", "html": html_body or ""})
+        cc_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (cc or [])]
+        sent_emails.append({"recipients": rec_emails, "cc": cc_emails, "subject": subject, "plain": plain_body or "", "html": html_body or ""})
         return True
 
     import core.approvals as core_approvals
@@ -115,6 +116,8 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     vr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
     assert vr is not None and vr.req_no.startswith("VR-")
     assert vr.status == "pending"
+    req_ack_mails = [m for m in sent_emails if f"Vehicle Requisition {vr.req_no} submitted" in m["subject"]]
+    assert req_ack_mails and vr.applicant.email.lower() in req_ack_mails[0]["recipients"]
 
     # Approver candidate (1006) can open the request view; unrelated employee (1009) gets 403
     assert as_user(c, "1006").get(f"/apps/vehicle_req/requests/{vr.id}").status_code == 200
@@ -130,7 +133,9 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     assert desk_mails
     assert "Waiting for allocation in Admin Desk" in desk_mails[0]["plain"]
     assert "Port inspection duty" in desk_mails[0]["plain"]
-    assert "http://" not in desk_mails[0]["plain"] and "/arrange" not in desk_mails[0]["plain"]
+    assert f"/apps/vehicle_req/requests/{vr.id}/arrange" in desk_mails[0]["plain"]
+    assert f"/apps/vehicle_req/requests/{vr.id}/arrange" in desk_mails[0]["html"]
+    assert "Allocate Vehicle" in desk_mails[0]["html"]
 
     # 2. Desk allocates vehicle from shared Vehicle Master -> Admin Head confirms -> emails Employee, Admin, Security & Vendor
     v1 = Vehicle.query.filter_by(reg_no="MH08AB1234").one()
@@ -156,12 +161,13 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     assert vr.status == "arranged"
 
     conf_emails = [m for m in sent_emails if "Vehicle Confirmed" in m["subject"]]
-    all_conf_to = {em for m in conf_emails for em in m["recipients"]}
-    assert "vikas@example.com" in all_conf_to          # Employee
-    assert "neha@example.com" in all_conf_to           # Admin desk (1004)
-    assert "rohan@example.com" in all_conf_to          # Admin (1003)
-    assert "kavita@example.com" in all_conf_to         # Security team (1002)
-    assert "vendor.fleet@example.com" in all_conf_to   # Vehicle vendor
+    assert len(conf_emails) == 1
+    assert "vikas@example.com" in conf_emails[0]["recipients"]       # Requestor in To
+    all_conf_cc = set(conf_emails[0]["cc"])
+    assert "neha@example.com" in all_conf_cc                         # Admin desk (1004) in CC
+    assert "rohan@example.com" in all_conf_cc                        # Admin (1003) in CC
+    assert "kavita@example.com" in all_conf_cc                       # Security team (1002) in CC
+    assert "vendor.fleet@example.com" in all_conf_cc                 # Vehicle vendor in CC
 
     # 3. Download Ticket contains request details, duty slip, vehicle, and approval timeline
     t_resp = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr.id}/ticket?download=1")
@@ -195,6 +201,8 @@ def test_official_and_personal_keep_guest_house_org_chart_and_emails_and_ticket(
     assert vr_pers.destination == "Ratnagiri Railway Station (Ratnagiri)"
     assert vr_pers.status == "approved"  # goes directly to Admin Desk, skipping approval org chart
     assert any("waiting for allocation in Admin Desk" in m["subject"] for m in sent_emails)
+    pers_ack_mails = [m for m in sent_emails if f"Vehicle Requisition {vr_pers.req_no} submitted" in m["subject"]]
+    assert pers_ack_mails and vr_pers.applicant.email.lower() in pers_ack_mails[0]["recipients"]
 
 
 def test_cross_module_person_and_vehicle_conflicts(app):
@@ -273,7 +281,28 @@ def test_vehicle_req_pages_and_admin_config_render(app):
         "/apps/vehicle_req/approvals",
     ):
         assert as_user(c, "1007").get(path).status_code == 200
+    user_dash_html = as_user(c, "1007").get("/apps/vehicle_req/dashboard").get_data(as_text=True)
+    assert "Recent Requests" in user_dash_html
+    assert "Shared Vehicle Availability" not in user_dash_html
+    assert "Awaiting vehicle allocation" in user_dash_html
+    desk_only_dash_html = as_user(c, "1004").get("/apps/vehicle_req/dashboard").get_data(as_text=True)
+    assert "Shared Vehicle Availability" not in desk_only_dash_html
+
+    # Create an approved request by 1007 -> admin sees all awaiting allocation, non-admin 1004 sees only their own (0)
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Single Trip", "amount": "700"}).status_code == 302
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=6, request_type="Personal", trip_kind="Single Trip", declaration_accepted="1",
+    ), follow_redirects=False).status_code == 302
+    import re
+    def _awaiting_count(html_str):
+        m = re.search(r"Awaiting vehicle allocation</div><div class=\"v\">(\d+)</div>", html_str)
+        return int(m.group(1)) if m else -1
+    assert _awaiting_count(as_user(c, "1004").get("/apps/vehicle_req/dashboard").get_data(as_text=True)) == 0
+    assert _awaiting_count(as_user(c, "1007").get("/apps/vehicle_req/dashboard").get_data(as_text=True)) >= 1
+    assert _awaiting_count(as_user(c, "1003").get("/apps/vehicle_req/dashboard").get_data(as_text=True)) >= 1
+
     for path in (
+        "/apps/vehicle_req/dashboard",
         "/apps/vehicle_req/desk",
         "/apps/vehicle_req/masters",
         "/apps/vehicle_req/masters/vehicles",
@@ -283,6 +312,9 @@ def test_vehicle_req_pages_and_admin_config_render(app):
         "/admin/apps/vehicle_req?tab=approvals",
     ):
         assert as_user(c, "1003").get(path).status_code in (200, 302)
+    dash_html = as_user(c, "1003").get("/apps/vehicle_req/dashboard").get_data(as_text=True)
+    assert "Shared Vehicle Availability" in dash_html
+    assert "Recent Requests" in dash_html
     cfg_html = as_user(c, "1003").get("/admin/apps/vehicle_req?tab=approvals").get_data(as_text=True)
     assert "Guest Requisition Form" in cfg_html
 
@@ -293,12 +325,11 @@ def test_vehicle_req_pages_and_admin_config_render(app):
     assert as_user(c, "1004").post("/apps/vehicle_req/masters/vehicles", data={
         "reg_no": "MH08ZZ9999", "model": "Bolero", "vehicle_type": "SUV", "seats": "7", "ownership": "Company",
     }).status_code == 302
-    assert as_user(c, "1004").post("/apps/vehicle_req/masters/purposes", data={
-        "name": "Safety Audit Travel", "description": "Plant audit movement",
-    }).status_code == 302
+    # Purpose types master is removed from Vehicle Requisition; Purpose of Travel is a direct text input
+    assert as_user(c, "1004").get("/apps/vehicle_req/masters/purposes").status_code == 404
     new_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
     assert "Jaigarh Jetty" in new_html
-    assert "Safety Audit Travel" in new_html
+    assert 'placeholder="Enter purpose of travel"' in new_html
     assert "MH08ZZ9999" in as_user(c, "1004").get("/apps/guest_house/masters/vehicles").get_data(as_text=True)
 
 
@@ -390,19 +421,14 @@ def test_superadmin_site_module_checkboxes_and_per_site_purposes(app):
     assert "Vehicle Requisition" not in dhr_home
     assert as_user(app.test_client(), "DHR100").get("/apps/vehicle_req/new", follow_redirects=False).status_code == 302
 
-    # Per-site Purpose of Travel (vehicle_req) and Purpose of Visit (guest_house) are completely independent per site
+    # Guest Requisition Visit Purposes stay isolated per site, while Vehicle Requisition Purpose is free text
     assert c_admin.post(f"/switch-site/{jnpa_id}").status_code == 302
-    assert c_admin.post("/apps/vehicle_req/masters/purposes", data={"name": "JNPA Berth Inspection", "description": "JNPA only"}).status_code == 302
     assert c_admin.post("/apps/guest_house/masters/visit-purposes", data={"name": "JNPA Customs Audit", "description": "JNPA only"}).status_code == 302
 
-    jnpa_vr = as_user(app.test_client(), "JNPA200").get("/apps/vehicle_req/new").get_data(as_text=True)
     jnpa_gh = as_user(app.test_client(), "JNPA200").get("/apps/guest_house/requests/new").get_data(as_text=True)
-    assert "JNPA Berth Inspection" in jnpa_vr
     assert "JNPA Customs Audit" in jnpa_gh
 
-    jgd_vr = as_user(app.test_client(), "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
     jgd_gh = as_user(app.test_client(), "1007").get("/apps/guest_house/requests/new").get_data(as_text=True)
-    assert "JNPA Berth Inspection" not in jgd_vr
     assert "JNPA Customs Audit" not in jgd_gh
 
     # Also disabling Guest Requisition for JNPA hides & blocks Guest Requisition for JNPA
@@ -506,13 +532,12 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert bad_urg.status_code == 200
     assert "emergency override is not available for Personal use" in bad_urg.get_data(as_text=True)
 
-    # Personal -> Someone Else & Return (different date): requires name & contact no., return fields, and keeps optional transit details
+    # Personal -> Someone Else & Return (different date): requires name & contact no., return fields, and transit/remarks details
     same_date = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
     diff_date = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
     fam_missing = _vr_payload(
         days_ahead=5, request_type="Personal", personal_for="Someone Else",
         trip_kind="Return", return_date=same_date, return_time="18:00",
-        transit_details="Train 10111 Konkan Kanya Exp",
         declaration_accepted="1",
     )
     fam_missing.pop("purpose", None)
@@ -523,6 +548,8 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
     assert "Contact number is required." in bad_html
     assert "Return Date must be a different future date" in bad_html
     assert "Return Pickup Location and Return Drop Location are required" in bad_html
+    assert "Bus / Train / Car / Flight Details / Remarks (if any) is required for Pickup &amp; Drop." in bad_html
+    assert "Return Bus / Train / Car / Flight Details / Remarks (if any) is required for Pickup &amp; Drop." in bad_html
 
     # Personal -> Someone Else & Return succeeds with name/contact, return pickup/drop & transit details (Rs. 1400)
     fam_ok = dict(
@@ -532,6 +559,7 @@ def test_personal_self_and_family_without_purpose_or_tariff_dropdown(app):
         return_date=diff_date,
         return_pickup_location="Ratnagiri Railway Station",
         return_destination="JSW Jaigarh Port",
+        transit_details="Train 10111 Konkan Kanya Exp",
         return_transit_details="Train 10112 Konkan Kanya Exp",
     )
     assert as_user(c, "1007").post("/apps/vehicle_req/new", data=fam_ok, follow_redirects=False).status_code == 302
@@ -623,14 +651,39 @@ def test_location_ticket_required_compulsory_for_official_and_personal(app, tmp_
     assert b"%PDF-1.4 dummy ticket" in dl.data
     assert "flight_ticket.pdf" in as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr_off.id}").get_data(as_text=True)
 
-    # Personal request (using ticket-required location in Return Pickup) with has_ticket='1' without file is rejected
-    bad_pers_data = _vr_payload(
+    # Personal has its own separate Pickup & Drop locations master; add Goa Mopa Airport to personal-locations too
+    from modules.vehicle_req.models import PersonalLocation
+    assert "Personal Pickup &amp; drop locations" in as_user(c, "1004").get("/apps/vehicle_req/masters/personal-locations").get_data(as_text=True)
+    # Submitting Personal with Goa Mopa Airport before adding to personal-locations does NOT require ticket
+    no_pers_loc_res = as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=7, request_type="Personal", personal_for="Self",
-        trip_kind="Return",
-        return_date=(datetime.now() + timedelta(days=9)).strftime("%Y-%m-%d"),
-        return_time="19:00",
-        return_pickup_location="Goa Mopa Airport",
+        trip_kind="Return", return_date=(datetime.now() + timedelta(days=9)).strftime("%Y-%m-%d"),
+        return_time="19:00", return_pickup_location="Goa Mopa Airport",
         return_destination="JSW Jaigarh Port",
+        transit_details="Flight 6E-101", return_transit_details="Flight 6E-102",
+        declaration_accepted="1",
+    ), follow_redirects=False)
+    assert no_pers_loc_res.status_code == 302
+
+    # Admin adds Personal location with ticket_required = Yes ("1")
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/personal-locations", data={
+        "point_name": "Ratnagiri Personal Drop",
+        "city": "Ratnagiri",
+        "location_type": "Outstation",
+        "ticket_required": "1",
+    }, follow_redirects=False).status_code == 302
+    assert PersonalLocation.query.filter_by(point_name="Ratnagiri Personal Drop").one().ticket_required is True
+
+    # Personal request (using Personal ticket-required location in Return Pickup) with has_ticket='1' without file is rejected
+    bad_pers_data = _vr_payload(
+        days_ahead=11, request_type="Personal", personal_for="Self",
+        trip_kind="Return",
+        return_date=(datetime.now() + timedelta(days=13)).strftime("%Y-%m-%d"),
+        return_time="19:00",
+        return_pickup_location="Ratnagiri Personal Drop",
+        return_destination="JSW Jaigarh Port",
+        transit_details="Flight 6E-101",
+        return_transit_details="Flight 6E-102",
         declaration_accepted="1",
         has_ticket="1",
     )
@@ -652,8 +705,8 @@ def test_location_ticket_required_compulsory_for_official_and_personal(app, tmp_
     # Selecting 'No' (has_ticket='0') succeeds without uploading a file or entering any reason
     no_ticket_data = dict(
         bad_pers_data,
-        days_ahead=10,
-        return_date=(datetime.now() + timedelta(days=12)).strftime("%Y-%m-%d"),
+        days_ahead=14,
+        return_date=(datetime.now() + timedelta(days=16)).strftime("%Y-%m-%d"),
         has_ticket="0",
     )
     ok_no_ticket = as_user(c, "1007").post("/apps/vehicle_req/new", data=no_ticket_data, follow_redirects=False)
@@ -789,14 +842,13 @@ def test_site_declaration_setting_rate_master_and_round_trip_dest_master(app):
     assert vr_dhr.return_pickup_location == "Panvel"
     assert vr_dhr.return_destination == "Dharamtar Plant"
 
-    # Ticket-required Round Trip destination asks for Travel Ticket Yes/No
+    # Round Trip never requires or asks for a travel ticket even if Round Trip destination has ticket_required=True
     rt_tkt_no = as_user(c, "DHR100").post("/apps/vehicle_req/new", data=_vr_payload(
         days_ahead=5, request_type="Official", trip_kind="Round Trip",
         return_time="19:00", pickup_location="Dharamtar Plant", round_trip_destination="Mumbai Airport",
-        has_ticket="0",
     ), follow_redirects=False)
     assert rt_tkt_no.status_code == 302
-    assert VehicleRequest.query.order_by(VehicleRequest.id.desc()).first().has_ticket is False
+    assert VehicleRequest.query.order_by(VehicleRequest.id.desc()).first().has_ticket is None
 
     # 3. Before Rate Master is configured, NO default Rs. 700 / Rs. 1400 amount appears in declaration
     jgd_unconf_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
@@ -1269,8 +1321,6 @@ def test_requestor_can_complete_and_rate_after_trip_starts(app, monkeypatch):
     assert "Please Rate Your Ride" in my_req_html
     assert "this will help us improve" in my_req_html
     assert "Rate Now" in my_req_html
-    dash_html = as_user(c, "1007").get("/apps/vehicle_req/dashboard").get_data(as_text=True)
-    assert "Please Rate Your Ride" in dash_html
     assert Notification.query.filter_by(employee_id="1007", app_code="vehicle_req", ref_id=vr.id).filter(
         Notification.title.ilike("%rate%")
     ).count() == 1
@@ -1381,6 +1431,188 @@ def test_session_data_preserved_on_error_and_save_draft_workflow(app):
     del_res = as_user(c, "1007").post(f"/apps/vehicle_req/requests/{d2.id}/delete-draft", follow_redirects=False)
     assert del_res.status_code == 302
     assert db.session.get(VehicleRequest, d2.id) is None
+
+
+def test_official_pickup_and_drop_return_journey_ticket_upload(app, tmp_path):
+    """Official Pickup & Drop (Return) supports separate ticket selection and upload for the Return journey."""
+    import io
+    from modules.guest_house.models import Location
+
+    app.config["INSTANCE_PATH"] = str(tmp_path / "inst_ret")
+    c = app.test_client()
+
+    # Ensure a ticket-required location exists
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/locations", data={
+        "point_name": "Mumbai Airport T2",
+        "city": "Mumbai",
+        "state": "Maharashtra",
+        "location_type": "Outstation",
+        "ticket_required": "1",
+    }).status_code == 302
+    assert Location.query.filter_by(point_name="Mumbai Airport T2").one().ticket_required is True
+
+    form_html = as_user(c, "1007").get("/apps/vehicle_req/new").get_data(as_text=True)
+    assert 'id="return_ticket_upload_wrap"' in form_html
+    assert 'id="return_has_ticket_yes"' in form_html
+    assert 'name="return_ticket_file"' in form_html
+
+    ret_date = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+    base_data = _vr_payload(
+        days_ahead=5, request_type="Official", trip_kind="Return",
+        pickup_location="JSW Jaigarh Port", destination="Ratnagiri",
+        transit_details="Company pickup onward",
+        return_date=ret_date, return_time="20:30",
+        return_pickup_location="Mumbai Airport T2 (Mumbai)",
+        return_destination="JSW Jaigarh Port",
+        return_transit_details="Flight AI-654",
+    )
+
+    # Missing return Yes/No selection fails validation
+    bad_unset = as_user(c, "1007").post("/apps/vehicle_req/new", data=base_data)
+    assert bad_unset.status_code == 200
+    assert "Please select Yes or No for Return Travel Ticket." in bad_unset.get_data(as_text=True)
+
+    # Selecting return_has_ticket='1' without return_ticket_file fails validation
+    bad_no_file = as_user(c, "1007").post("/apps/vehicle_req/new", data={**base_data, "return_has_ticket": "1"})
+    assert bad_no_file.status_code == 200
+    assert "Please upload the return travel ticket." in bad_no_file.get_data(as_text=True)
+
+    # Selecting return_has_ticket='1' WITH uploaded return_ticket_file succeeds and is downloadable/visible
+    ok_res = as_user(c, "1007").post(
+        "/apps/vehicle_req/new",
+        data={
+            **base_data,
+            "return_has_ticket": "1",
+            "return_ticket_file": (io.BytesIO(b"%PDF-1.4 ret ticket"), "return_flight.pdf"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    )
+    assert ok_res.status_code == 302
+    vr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    assert vr.has_ticket is None
+    assert vr.ticket_file is None
+    assert vr.return_has_ticket is True
+    assert vr.return_ticket_file and vr.return_ticket_file.endswith("return_flight.pdf")
+
+    dl = as_user(c, "1007").get(f"/apps/vehicle_req/uploaded-tickets/{vr.return_ticket_file}")
+    assert dl.status_code == 200
+    assert dl.data == b"%PDF-1.4 ret ticket"
+
+    view_html = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr.id}").get_data(as_text=True)
+    assert "Return Travel Ticket" in view_html
+    assert "return_flight.pdf" in view_html
+
+    tkt_html = as_user(c, "1007").get(f"/apps/vehicle_req/requests/{vr.id}/ticket").get_data(as_text=True)
+    assert "Return Travel Ticket" in tkt_html
+    assert "return_flight.pdf" in tkt_html
+
+
+def test_grant_non_employee_email_for_desk_and_notify(app, monkeypatch):
+    """Admins can add non-employee email IDs under desk role and they receive desk allocation emails."""
+    sent = []
+
+    def fake_send_mail(recipients, subject, plain_body="", html_body=None, **_kwargs):
+        rec_emails = [(x.email if hasattr(x, "email") else str(x)).lower() for x in (recipients or [])]
+        sent.append({"recipients": rec_emails, "subject": subject})
+        return True
+
+    import core.notify as core_notify
+    import modules.vehicle_req.views as vr_views
+    monkeypatch.setattr(core_notify, "send_mail", fake_send_mail)
+    monkeypatch.setattr(vr_views, "send_mail", fake_send_mail)
+
+    c = app.test_client()
+    # Grant via Email address option
+    res1 = as_user(c, "1003").post("/admin/apps/vehicle_req?tab=access", data={
+        "permission": "desk",
+        "subject_type": "email",
+        "email": "transport.desk@external.com",
+    }, follow_redirects=False)
+    assert res1.status_code == 302
+
+    # Grant by typing a non-employee email even when Employee option is selected
+    res2 = as_user(c, "1003").post("/admin/apps/vehicle_req?tab=access", data={
+        "permission": "desk",
+        "subject_type": "employee",
+        "employee_id": "fleet.vendor@external.com",
+    }, follow_redirects=False)
+    assert res2.status_code == 302
+
+    access_html = as_user(c, "1003").get("/admin/apps/vehicle_req?tab=access").get_data(as_text=True)
+    assert "transport.desk@external.com" in access_html
+    assert "fleet.vendor@external.com" in access_html
+
+    # Submitting a Personal request directly to desk emails those non-employee addresses
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Single Trip", "amount": "700"}).status_code == 302
+    sent.clear()
+    as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=5, request_type="Personal", trip_kind="Single Trip", declaration_accepted="1",
+    ), follow_redirects=False)
+    desk_mails = [m for m in sent if "waiting for allocation in Admin Desk" in m["subject"]]
+    assert desk_mails
+    all_to = {em for m in desk_mails for em in m["recipients"]}
+    assert "transport.desk@external.com" in all_to
+    assert "fleet.vendor@external.com" in all_to
+
+
+def test_arrangement_email_link_already_decided_renders_cleanly(app):
+    """Clicking an arrangement approval email link after it was already approved returns 200 without UndefinedError."""
+    from modules.vehicle_req.views import _make_arr_token
+
+    c = app.test_client()
+    assert as_user(c, "1004").post("/apps/vehicle_req/masters/rates", data={"trip_type": "Single Trip", "amount": "700"}).status_code == 302
+    assert as_user(c, "1007").post("/apps/vehicle_req/new", data=_vr_payload(
+        days_ahead=5, request_type="Personal", trip_kind="Single Trip", declaration_accepted="1",
+    ), follow_redirects=False).status_code == 302
+    vr = VehicleRequest.query.order_by(VehicleRequest.id.desc()).first()
+    v1 = Vehicle.query.filter_by(reg_no="MH08AB1234").one()
+    assert as_user(c, "1004").post(f"/apps/vehicle_req/requests/{vr.id}/arrange", data={
+        "vehicle_source": "company", "vehicle_id": str(v1.id), "duty_slip_no": "DS-ALREADY-1",
+    }).status_code == 302
+    vr = db.session.get(VehicleRequest, vr.id)
+    assert vr.status == "arranged_pending"
+
+    token = _make_arr_token(vr.id, "1003", "approve")
+    assert as_user(c, "1003").post(f"/apps/vehicle_req/arrangement-email/{token}").status_code == 200
+    vr = db.session.get(VehicleRequest, vr.id)
+    assert vr.status == "arranged"
+
+    # Re-opening the same email link now must render 200 "already been approved" instead of 500
+    revisit = app.test_client().get(f"/apps/vehicle_req/arrangement-email/{token}")
+    assert revisit.status_code == 200
+    html = revisit.get_data(as_text=True)
+    assert vr.req_no in html
+    assert "already been" in html and "approved" in html
+
+
+def test_unblock_everyone_in_app_access(app):
+    """Unblock everyone button removes all deny_use blocks for the current site in one action."""
+    from core.models import AppGrant
+
+    c = app.test_client()
+    site_id = db.session.get(Employee, "1007").site_id
+    with app.app_context():
+        for emp_id in ("1007", "1008", "1009"):
+            db.session.add(AppGrant(
+                app_code="vehicle_req", permission="deny_use",
+                subject_type="employee", subject_value=emp_id, site_id=site_id,
+            ))
+        db.session.commit()
+
+    page_html = as_user(c, "1003").get("/admin/apps/vehicle_req?tab=access").get_data(as_text=True)
+    assert "Unblock everyone" in page_html
+    assert 'name="unblock_all"' in page_html
+
+    res = as_user(c, "1003").post(
+        "/admin/apps/vehicle_req?tab=access",
+        data={"unblock_all": "1"},
+        follow_redirects=False,
+    )
+    assert res.status_code == 302
+    assert AppGrant.query.filter_by(app_code="vehicle_req", permission="deny_use", site_id=site_id).count() == 0
+    after_html = as_user(c, "1003").get("/admin/apps/vehicle_req?tab=access").get_data(as_text=True)
+    assert "Unblock everyone" not in after_html
 
 
 

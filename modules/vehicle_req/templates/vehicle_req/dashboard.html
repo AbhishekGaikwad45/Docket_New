@@ -18,14 +18,13 @@
   <div class="stat accent"><div class="k">My requests</div><div class="v">{{ stats.my_total }}</div><div class="s">{{ stats.my_active }} active</div></div>
   <div class="stat {{ 'warn' if stats.pending_my_approval else '' }}"><div class="k">Approvals waiting for you</div><div class="v">{{ stats.pending_my_approval }}</div>
     <div class="s"><a href="{{ url_for('vehicle_req.approvals_page') }}">open queue</a></div></div>
-  {% if can(current_user, 'vehicle_req', 'desk') %}
   <div class="stat {{ 'warn' if stats.to_arrange else '' }}"><div class="k">Awaiting vehicle allocation</div><div class="v">{{ stats.to_arrange }}</div>
-    <div class="s"><a href="{{ url_for('vehicle_req.desk') }}">open desk</a></div></div>
-  {% endif %}
+    <div class="s">{% if can(current_user, 'vehicle_req', 'desk') %}<a href="{{ url_for('vehicle_req.desk') }}">open desk</a>{% else %}<a href="{{ url_for('vehicle_req.my_requests') }}">view requests</a>{% endif %}</div></div>
   <div class="stat"><div class="k">Location</div><div class="v" style="font-size:16px">{{ g.site.name if g.site else 'Site' }}</div>
     <div class="s"><a href="{{ url_for('vehicle_req.new_request') }}">+ New vehicle request</a></div></div>
 </div>
 
+{% if show_vehicle_availability %}
 <section class="card" style="margin-top:16px">
   <div class="card-head">
     <h2>Shared Vehicle Availability (7 Days · Guest Requisition &amp; Vehicle Requisition)</h2>
@@ -58,6 +57,7 @@
     </tbody>
   </table></div>
 </section>
+{% endif %}
 
 <section class="card" style="margin-top:16px">
   <div class="card-head"><h2>Recent Requests</h2><a class="btn btn-sm" href="{{ url_for('vehicle_req.my_requests') }}">View all</a></div>

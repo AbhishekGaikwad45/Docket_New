@@ -624,6 +624,16 @@ def _save_grant(app):
                 return False
             db.session.delete(grant)
         return None
+    if f.get("unblock_all") == "1":
+        dq = AppGrant.query.filter_by(app_code=app.code, permission="deny_use")
+        if curr_site_id:
+            if g.user.is_superadmin:
+                dq = dq.filter((AppGrant.site_id == curr_site_id) | (AppGrant.site_id.is_(None)))
+            else:
+                dq = dq.filter(AppGrant.site_id == curr_site_id)
+        for gr in dq.all():
+            db.session.delete(gr)
+        return None
     perm, kind = f.get("permission"), f.get("subject_type")
     valid_perm = (perm in app.all_permissions) or (perm and perm.startswith("notify_"))
     if not valid_perm or kind not in SUBJECT_TYPES:
@@ -631,6 +641,7 @@ def _save_grant(app):
     if perm == "admin" and not g.user.is_superadmin:
         flash("Only a super admin can change application admins.", "error")
         return False
+    value = ""
     if kind == "all":
         value = ""
     elif kind == "department":
@@ -641,8 +652,13 @@ def _save_grant(app):
         # Store grants against the canonical employee ID regardless of picker version.
         if "·" in value:
             value = value.split("·", 1)[0].strip()
-    elif kind == "email":
-        value = f.get("email", "").strip().lower()
+        if value and "@" in value and "." in value and not db.session.get(Employee, value):
+            kind = "email"
+            value = value.lower()
+
+    if kind == "email":
+        if not value:
+            value = f.get("email", "").strip().lower()
         bad = (not value or "@" not in value or "." not in value)
         if not bad and app.strict_email_grants:
             import re
@@ -650,8 +666,6 @@ def _save_grant(app):
         if bad:
             flash("Enter a valid email address.", "error")
             return False
-    else:
-        value = ""
 
     target_emp = db.session.get(Employee, value) if kind == "employee" else None
     if kind == "employee" and not target_emp:

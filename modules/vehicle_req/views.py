@@ -6,7 +6,9 @@ import io
 import re
 import uuid
 from datetime import date, datetime, time, timedelta
+from html import escape
 from pathlib import Path
+from types import SimpleNamespace
 
 from flask import (
     Blueprint,
@@ -15,6 +17,7 @@ from flask import (
     current_app,
     flash,
     g,
+    has_request_context,
     make_response,
     redirect,
     render_template,
@@ -79,6 +82,7 @@ from .models import (
     TRIP_KINDS,
     VR_ACTIVE_STATUSES,
     VR_BOOKED_STATUSES,
+    PersonalLocation,
     RoundTripDestination,
     VehicleDriverRating,
     VehiclePurpose,
@@ -152,6 +156,13 @@ def _active_locations(site_id):
     return q.order_by(Location.point_name).all()
 
 
+def _active_personal_locations(site_id):
+    q = PersonalLocation.query.filter_by(is_active=True)
+    if site_id:
+        q = q.filter((PersonalLocation.site_id == site_id) | (PersonalLocation.site_id.is_(None)))
+    return q.order_by(PersonalLocation.point_name).all()
+
+
 def _active_vehicles(site_id):
     q = Vehicle.query.filter_by(is_active=True)
     if site_id:
@@ -190,10 +201,19 @@ def _site_tariff_rates(site_id):
 
 def _desk_recipients(site_id):
     seen = {}
+    seen_emails = set()
     for perm in ("desk", "admin"):
         for p in holders(CODE, perm, site_id=site_id):
             seen[p.employee_id] = p
-    return list(seen.values())
+            if getattr(p, "email", None):
+                seen_emails.add(p.email.strip().lower())
+    targets = list(seen.values())
+    for perm in ("desk", "admin"):
+        for em in holder_emails(CODE, perm, site_id=site_id):
+            if em not in seen_emails:
+                seen_emails.add(em)
+                targets.append(em)
+    return targets
 
 
 def _admin_head_recipients(site_id):
@@ -302,61 +322,127 @@ def user_requests(emp):
     )
 
 
-def _notify_desk_allocation_needed(req, title=None):
-    """Notify Admin Desk in-app and via email with full request info and NO external link."""
-    desk_targets = _desk_recipients(req.site_id)
-    if not desk_targets:
-        return
+def _build_request_summary_email(req, greeting, intro_plain, intro_html, status_text, closing_plain, closing_html):
+    """Build consistent plain-text and HTML table email payloads for vehicle requisitions."""
     ret_str = (
         f"Yes ({req.return_at:%d %b %Y %I:%M %p})"
         if req.return_required and req.return_at
         else ("Yes" if req.return_required else "No")
-    )
-    plain = (
-        f"Dear Administration Desk,\n\n"
-        f"Vehicle Requisition {req.req_no} ({req.request_type}) is waiting for allocation in Admin Desk.\n\n"
-        f"Requisition No.: {req.req_no}\n"
-        f"Request Type: {req.request_type} ({req.cost_account})\n"
-        f"Requestor: {req.requestor_name} ({req.employee_code} · {req.department or '-'})\n"
-        f"Contact No.: {req.contact_no or '-'}\n"
-        f"Purpose: {req.purpose}\n"
-        f"Travel Date & Time: {req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}\n"
-        f"Pickup Location: {req.pickup_location}\n"
-        f"Destination: {req.destination}\n"
-        f"Return Required: {ret_str}\n"
-        f"Passengers: {req.passenger_count}" + (f" ({req.passenger_names})" if req.passenger_names else "") + "\n"
-        f"Status: Waiting for allocation in Admin Desk.\n"
     )
     rows = [
         ("Requisition No.", req.req_no),
         ("Request Type", f"{req.request_type} ({req.cost_account})"),
         ("Requestor", f"{req.requestor_name} ({req.employee_code} · {req.department or '-'})"),
         ("Contact No.", req.contact_no or "-"),
-        ("Purpose", req.purpose),
+        ("Purpose", req.purpose or "-"),
         ("Travel Date & Time", f"{req.travel_date:%d %b %Y} · {req.reporting_time:%I:%M %p}"),
         ("Pickup Location", req.pickup_location),
         ("Destination", req.destination),
         ("Return Required", ret_str),
         ("Passengers", f"{req.passenger_count}" + (f" ({req.passenger_names})" if req.passenger_names else "")),
-        ("Status", "Waiting for allocation in Admin Desk"),
+        ("Status", status_text),
     ]
+    plain = (
+        f"{greeting}\n\n"
+        f"{intro_plain}\n\n"
+        + "\n".join(f"{k}: {v}" for k, v in rows)
+        + (f"\n\n{closing_plain}\n" if closing_plain else "\n")
+    )
     rows_html = "".join(
-        f'<tr><td style="border:1px solid #cbd5e1;padding:7px 12px;background:#f8fafc;font-weight:600;width:32%">{k}</td>'
-        f'<td style="border:1px solid #cbd5e1;padding:7px 12px">{v}</td></tr>'
+        f'<tr><td style="border:1px solid #cbd5e1;padding:7px 12px;background:#f8fafc;font-weight:600;width:32%">{escape(str(k))}</td>'
+        f'<td style="border:1px solid #cbd5e1;padding:7px 12px">{escape(str(v))}</td></tr>'
         for k, v in rows
     )
-    desk_html = (
+    html_body = (
         '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;max-width:600px">'
-        '<p style="margin:0 0 10px">Dear Administration Desk,</p>'
-        f'<p style="margin:0 0 14px">Vehicle Requisition <b>{req.req_no}</b> is <b>waiting for allocation in Admin Desk</b>.</p>'
+        f'<p style="margin:0 0 10px">{escape(greeting)}</p>'
+        f'<p style="margin:0 0 14px">{intro_html}</p>'
         f'<table style="border-collapse:collapse;width:100%;font-size:13px;margin:12px 0">{rows_html}</table>'
-        '<p style="margin:14px 0 0;color:#475569;font-size:12.5px">Please open One Nest → Vehicle Requisition → Admin Desk to allocate the vehicle.</p>'
-        '</div>'
+        + (
+            (
+                closing_html
+                if closing_html.lstrip().startswith("<p")
+                else f'<p style="margin:14px 0 0;color:#475569;font-size:12.5px">{closing_html}</p>'
+            )
+            if closing_html else ""
+        )
+        + "</div>"
+    )
+    return plain, html_body
+
+
+def _notify_requestor_submitted(req, editing=False):
+    """Send confirmation email and in-app update to the requestor when a vehicle requisition is raised."""
+    if not req.applicant:
+        return
+    action_word = "resubmitted" if editing else "submitted"
+    if req.status == "approved":
+        status_text = "Sent to Admin Desk (waiting for vehicle allocation)"
+        next_step = "Your request has been forwarded to the Administration Desk for vehicle allocation."
+    else:
+        status_text = "Pending approval"
+        next_step = "You will be notified once it is approved and the vehicle is allocated by Administration Desk."
+    plain, html_body = _build_request_summary_email(
+        req,
+        greeting=f"Dear {req.applicant.name},",
+        intro_plain=f"Your vehicle requisition {req.req_no} has been {action_word} successfully.",
+        intro_html=f"Your vehicle requisition <b>{escape(req.req_no)}</b> has been {action_word} successfully.",
+        status_text=status_text,
+        closing_plain=next_step,
+        closing_html=escape(next_step),
+    )
+    notify(
+        [req.applicant], CODE, req.id,
+        title=f"Vehicle Requisition {req.req_no} {action_word}",
+        url=url_for("vehicle_req.request_view", req_id=req.id),
+        body=plain,
+        kind="update",
+        include_link_in_email=False,
+        html_body=html_body,
+    )
+
+
+def _notify_desk_allocation_needed(req, title=None):
+    """Notify Admin Desk in-app and via email with full request details and allocation link."""
+    desk_targets = _desk_recipients(req.site_id)
+    if not desk_targets:
+        return
+    base_url = (
+        request.host_url
+        if has_request_context()
+        else (current_app.config.get("BASE_URL") or "http://localhost:5050")
+    ).rstrip("/")
+    arrange_path = (
+        url_for("vehicle_req.arrange", req_id=req.id, site_id=req.site_id)
+        if req.site_id
+        else url_for("vehicle_req.arrange", req_id=req.id)
+    )
+    arrange_url = f"{base_url}{arrange_path}"
+    site_obj = req.site or (req.applicant.site if req.applicant else None)
+    site_suffix = f" ({site_obj.name})" if site_obj else ""
+    plain, desk_html = _build_request_summary_email(
+        req,
+        greeting="Dear Administration Desk,",
+        intro_plain=f"Vehicle Requisition {req.req_no} ({req.request_type}) is waiting for allocation in Admin Desk.",
+        intro_html=f"Vehicle Requisition <b>{escape(req.req_no)}</b> is <b>waiting for allocation in Admin Desk</b>.",
+        status_text="Waiting for allocation in Admin Desk",
+        closing_plain=(
+            f"Please proceed with the vehicle allocation in One Nest{site_suffix}:\n"
+            f"{arrange_url}"
+        ),
+        closing_html=(
+            f'<p style="margin:14px 0">Please proceed with the vehicle allocation in One Nest{escape(site_suffix)}:</p>'
+            f'<p style="margin:14px 0">'
+            f'<a href="{escape(arrange_url)}" style="display:inline-block;background:#1565c0;color:#ffffff;text-decoration:none;padding:10px 20px;border-radius:6px;font-weight:600;font-size:14px">Allocate Vehicle{escape(site_suffix)}</a>'
+            f"</p>"
+            f'<p style="margin:0 0 14px 0;font-size:12.5px;color:#475569">Direct link: <a href="{escape(arrange_url)}" style="color:#1565c0">{escape(arrange_url)}</a></p>'
+            f'<p style="margin:16px 0 0 0">Best regards,<br>Admin</p>'
+        ),
     )
     notify(
         desk_targets, CODE, req.id,
         title=title or f"{req.req_no} waiting for allocation in Admin Desk",
-        url=url_for("vehicle_req.arrange", req_id=req.id),
+        url=arrange_path,
         body=plain,
         kind="action",
         include_link_in_email=False,
@@ -487,26 +573,27 @@ def _send_confirmation_emails(req):
     )
     subject = f"[One Nest] Vehicle Confirmed: {req.req_no} ({req.vehicle_no})"
 
-    # 1. Employee (Requestor)
-    if req.applicant and req.applicant.email:
-        send_mail([req.applicant], subject, plain, html_body=html_body)
+    # 1. Requestor in To, with Admin Desk, Security & Vendor in CC
+    to_targets = [req.applicant] if (req.applicant and req.applicant.email) else []
+    seen_emails = {req.applicant.email.strip().lower()} if to_targets else set()
 
-    # 2. Admin Team, Security Team & Vehicle Vendor
-    team_targets = []
-    team_targets.extend(_desk_recipients(req.site_id))
-    team_targets.extend(_security_recipients(req.site_id))
+    cc_candidates = []
+    cc_candidates.extend(_desk_recipients(req.site_id))
+    cc_candidates.extend(_security_recipients(req.site_id))
     if req.vendor_email:
-        team_targets.append(req.vendor_email.strip().lower())
+        cc_candidates.append(req.vendor_email.strip().lower())
 
-    seen_emails = {req.applicant.email.lower()} if (req.applicant and req.applicant.email) else set()
-    unique_targets = []
-    for item in team_targets:
+    cc_targets = []
+    for item in cc_candidates:
         em = (item.email if hasattr(item, "email") else str(item or "")).strip().lower()
         if em and em not in seen_emails:
             seen_emails.add(em)
-            unique_targets.append(item)
-    if unique_targets:
-        send_mail(unique_targets, subject, plain, html_body=html_body)
+            cc_targets.append(item)
+
+    if to_targets:
+        send_mail(to_targets, subject, plain, cc=cc_targets or None, html_body=html_body)
+    elif cc_targets:
+        send_mail(cc_targets, subject, plain, html_body=html_body)
 
 
 def _make_feedback_token(req_id, emp_id):
@@ -892,14 +979,18 @@ def dashboard():
     if sid:
         q = q.filter(VehicleRequest.site_id == sid)
     my_q = q.filter_by(applicant_id=g.user.employee_id)
+    is_admin_view = bool(g.user.is_superadmin or can(g.user, CODE, "admin"))
     stats = {
         "my_total": my_q.count(),
         "my_active": my_q.filter(VehicleRequest.status.in_(VR_ACTIVE_STATUSES)).count(),
         "pending_my_approval": len(approvals.pending_for(g.user, CODE, site_id=sid)),
-        "to_arrange": q.filter_by(status="approved").count(),
+        "to_arrange": (q if is_admin_view else my_q).filter_by(status="approved").count(),
     }
-    today = date.today()
-    dates, vehicle_grid = _combined_vehicle_grid(today, 7, sid)
+    show_vehicle_availability = is_admin_view
+    if show_vehicle_availability:
+        dates, vehicle_grid = _combined_vehicle_grid(date.today(), 7, sid)
+    else:
+        dates, vehicle_grid = [], []
     all_mine_for_rate = my_q.filter(VehicleRequest.status.in_(("arranged", "completed")), VehicleRequest.rated_at.is_(None)).order_by(VehicleRequest.id.desc()).all()
     _, _, pending_rating_reqs = _pending_rating_context(all_mine_for_rate, g.user)
     recent_mine = my_q.filter(VehicleRequest.status != "draft").order_by(VehicleRequest.id.desc()).limit(6).all()
@@ -907,6 +998,7 @@ def dashboard():
         "vehicle_req/dashboard.html",
         stats=stats, dates=dates, vehicle_grid=vehicle_grid, recent_mine=recent_mine,
         pending_rating_reqs=pending_rating_reqs,
+        show_vehicle_availability=show_vehicle_availability,
     )
 
 
@@ -933,11 +1025,59 @@ def _allowed_request_types(site_id):
     return types
 
 
+def _process_vr_ticket_upload(uploaded_file, existing_file, has_raw, required_flag, errors, label="travel ticket"):
+    has_new = bool(uploaded_file and uploaded_file.filename)
+    saved_filename = None
+    if has_new:
+        orig_name = Path(uploaded_file.filename).name
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_TICKET_EXTS:
+            if required_flag and has_raw == "1":
+                errors.append(f"Unsupported {label} file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
+        else:
+            safe_name = secure_filename(orig_name) or "ticket.pdf"
+            unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
+            uploaded_file.save(_vr_ticket_upload_dir() / unique_name)
+            saved_filename = unique_name
+            existing_file = unique_name
+    return saved_filename, existing_file, has_new
+
+
+def _validate_vr_ticket_leg(required_flag, has_raw, existing_file, saved_filename, has_new, errors,
+                            label="Travel Ticket", upload_msg="Please upload the travel ticket."):
+    if not required_flag:
+        return
+    if has_raw not in ("1", "0"):
+        errors.append(f"Please select Yes or No for {label}.")
+    elif has_raw == "1" and not existing_file and not saved_filename and not has_new:
+        errors.append(upload_msg)
+
+
+def _resolve_vr_ticket_values(required_flag, has_raw, saved_filename, existing_file, is_draft=False):
+    if is_draft:
+        if saved_filename or existing_file:
+            has_val = (has_raw != "0")
+            file_val = Path(saved_filename or existing_file).name if has_val else None
+            return has_val, file_val
+        if has_raw == "0":
+            return False, None
+        return None, None
+    if not required_flag:
+        return None, None
+    if has_raw == "0":
+        return False, None
+    if saved_filename or existing_file:
+        return True, Path(saved_filename or existing_file).name
+    return False, None
+
+
 _VR_DRAFT_FIELDS = (
     "request_type", "trip_kind", "personal_for", "family_member_name", "family_contact_no",
     "required_on", "contact_no", "purpose", "travel_date", "reporting_time",
     "pickup_location", "destination", "round_trip_destination", "transit_details",
-    "has_ticket", "ticket_file_existing", "return_date", "return_time",
+    "has_ticket", "ticket_file_existing",
+    "return_has_ticket", "return_ticket_file_existing",
+    "return_date", "return_time",
     "return_pickup_location", "return_destination", "return_transit_details",
     "passenger_count", "passenger_names", "is_emergency", "emergency_reason",
     "cost_center", "declaration_signed_name", "declaration_signed_date", "declaration_accepted",
@@ -962,6 +1102,11 @@ def _form_vals_from_record(rec):
         has_ticket_val = "1"
     elif rec.has_ticket is False:
         has_ticket_val = "0"
+    ret_has_ticket_val = ""
+    if rec.return_ticket_file:
+        ret_has_ticket_val = "1"
+    elif rec.return_has_ticket is False:
+        ret_has_ticket_val = "0"
     ret_diff = (rec.trip_kind == "Return")
     return {
         "request_type": rec.request_type or "Official",
@@ -980,6 +1125,8 @@ def _form_vals_from_record(rec):
         "transit_details": rec.transit_details or "",
         "has_ticket": has_ticket_val,
         "ticket_file_existing": rec.ticket_file or "",
+        "return_has_ticket": ret_has_ticket_val,
+        "return_ticket_file_existing": rec.return_ticket_file or "",
         "return_date": rec.return_at.strftime("%Y-%m-%d") if (ret_diff and rec.return_at) else "",
         "return_time": rec.return_at.strftime("%H:%M") if rec.return_at else "",
         "return_pickup_location": rec.return_pickup_location or "",
@@ -996,7 +1143,8 @@ def _form_vals_from_record(rec):
     }
 
 
-def _form_vals_from_post(f, existing_ticket="", has_ticket_override=None):
+def _form_vals_from_post(f, existing_ticket="", has_ticket_override=None,
+                         existing_ret_ticket="", ret_has_ticket_override=None):
     vals = {k: (f.get(k) or "") for k in _VR_DRAFT_FIELDS}
     vals["is_emergency"] = "1" if f.get("is_emergency") == "1" else ""
     vals["declaration_accepted"] = "1" if f.get("declaration_accepted") == "1" else ""
@@ -1004,6 +1152,10 @@ def _form_vals_from_post(f, existing_ticket="", has_ticket_override=None):
         vals["ticket_file_existing"] = existing_ticket
     if has_ticket_override is not None:
         vals["has_ticket"] = has_ticket_override
+    if existing_ret_ticket:
+        vals["return_ticket_file_existing"] = existing_ret_ticket
+    if ret_has_ticket_override is not None:
+        vals["return_has_ticket"] = ret_has_ticket_override
     return vals
 
 
@@ -1031,7 +1183,7 @@ def _form(req_id):
             copy_of = src
 
     locations = _active_locations(sid)
-    purposes = _active_purposes(sid)
+    personal_locations = _active_personal_locations(sid)
     rt_destinations = _active_rt_destinations(sid)
     site_rates = _site_tariff_rates(sid)
     personal_require_approval = bool(get_setting(CODE, "personal_require_approval", site_id=sid))
@@ -1067,7 +1219,8 @@ def _form(req_id):
     def render_form(vals=None, sync_client=False):
         return render_template(
             "vehicle_req/request_form.html",
-            req=form_data, editing=editing, copy_of=copy_of, locations=locations, purposes=purposes,
+            req=form_data, editing=editing, copy_of=copy_of, locations=locations,
+            personal_locations=personal_locations,
             chain=official_chain, personal_chain=personal_chain,
             personal_require_approval=personal_require_approval,
             active_gh_reqs=active_gh_reqs, today=date.today(),
@@ -1188,35 +1341,60 @@ def _form(req_id):
                 errors.append("Return Date must be a different future date after Date of Travel (use Round Trip for same-day return).")
             if not return_pickup_location or not return_destination:
                 errors.append("Return Pickup Location and Return Drop Location are required for Return.")
+            if not transit_details:
+                errors.append("Bus / Train / Car / Flight Details / Remarks (if any) is required for Pickup & Drop.")
+            if not return_transit_details:
+                errors.append("Return Bus / Train / Car / Flight Details / Remarks (if any) is required for Pickup & Drop.")
 
-        ticket_needed = _locations_require_ticket(
-            locations, pickup_location, destination, return_pickup_location, return_destination,
-            rt_destinations=rt_destinations if trip_kind == "Round Trip" else (),
-        )
+        active_locs_for_ticket = personal_locations if req_type == "Personal" else locations
+        if trip_kind == "Round Trip":
+            onward_ticket_needed = False
+            return_ticket_needed = False
+        elif trip_kind == "Return":
+            onward_ticket_needed = _locations_require_ticket(active_locs_for_ticket, pickup_location, destination)
+            return_ticket_needed = _locations_require_ticket(
+                active_locs_for_ticket, return_pickup_location, return_destination,
+            )
+        else:
+            onward_ticket_needed = _locations_require_ticket(active_locs_for_ticket, pickup_location, destination)
+            return_ticket_needed = False
+
         has_ticket_raw = (f.get("has_ticket") or "").strip()
-        uploaded_ticket = request.files.get("ticket_file")
         existing_ticket = (f.get("ticket_file_existing") or (editing.ticket_file if editing else "") or "").strip()
-        has_new_ticket = bool(uploaded_ticket and uploaded_ticket.filename)
-        ticket_orig_name = ""
-        saved_ticket_filename = None
-        if has_new_ticket:
-            ticket_orig_name = Path(uploaded_ticket.filename).name
-            ext = Path(ticket_orig_name).suffix.lower()
-            if ext not in ALLOWED_TICKET_EXTS:
-                if ticket_needed and has_ticket_raw == "1":
-                    errors.append(f"Unsupported ticket file format '{ext or 'unknown'}'. Upload PDF, PNG, JPG, or WEBP.")
-            else:
-                safe_name = secure_filename(ticket_orig_name) or "ticket.pdf"
-                unique_name = f"vr_{uuid.uuid4().hex[:10]}_{safe_name}"
-                uploaded_ticket.save(_vr_ticket_upload_dir() / unique_name)
-                saved_ticket_filename = unique_name
-                existing_ticket = unique_name
+        saved_ticket_filename, existing_ticket, has_new_ticket = _process_vr_ticket_upload(
+            request.files.get("ticket_file"), existing_ticket, has_ticket_raw, onward_ticket_needed, errors,
+            label="travel ticket",
+        )
+
+        ret_has_ticket_raw = (f.get("return_has_ticket") or "").strip()
+        existing_ret_ticket = (
+            f.get("return_ticket_file_existing") or (editing.return_ticket_file if editing else "") or ""
+        ).strip()
+        saved_ret_ticket_filename, existing_ret_ticket, has_new_ret_ticket = _process_vr_ticket_upload(
+            request.files.get("return_ticket_file"), existing_ret_ticket, ret_has_ticket_raw,
+            return_ticket_needed, errors, label="return travel ticket",
+        )
+
+        # Compatibility fallback: if only the Return leg requires a ticket and the caller sent
+        # onward ticket fields without separate return_* fields, map them cleanly to Return too.
+        used_legacy_onward_for_return = (
+            return_ticket_needed and not onward_ticket_needed
+            and not ret_has_ticket_raw and not has_new_ret_ticket and not existing_ret_ticket
+            and has_ticket_raw in ("1", "0")
+        )
+        if used_legacy_onward_for_return:
+            ret_has_ticket_raw = has_ticket_raw
+            saved_ret_ticket_filename = saved_ticket_filename
+            existing_ret_ticket = existing_ticket
+            has_new_ret_ticket = has_new_ticket
 
         is_draft_action = (f.get("submit_action") == "draft") and (not editing or editing.status == "draft")
         posted_vals = _form_vals_from_post(
             f,
             existing_ticket=existing_ticket,
             has_ticket_override=("1" if saved_ticket_filename else None),
+            existing_ret_ticket=existing_ret_ticket,
+            ret_has_ticket_override=("1" if saved_ret_ticket_filename else None),
         )
 
         if is_draft_action:
@@ -1242,18 +1420,17 @@ def _form(req_id):
             rec.return_pickup_location = return_pickup_location if return_required else None
             rec.return_destination = return_destination if return_required else None
             rec.return_transit_details = (return_transit_details or None) if return_required else None
-            if saved_ticket_filename or existing_ticket:
-                rec.has_ticket = (has_ticket_raw != "0")
-                rec.ticket_file = Path(saved_ticket_filename or existing_ticket).name if rec.has_ticket else None
-                rec.ticket_missing_reason = None
-            elif has_ticket_raw == "0":
-                rec.has_ticket = False
-                rec.ticket_file = None
-                rec.ticket_missing_reason = None
+            rec.has_ticket, rec.ticket_file = _resolve_vr_ticket_values(
+                onward_ticket_needed, has_ticket_raw, saved_ticket_filename, existing_ticket, is_draft=True,
+            )
+            rec.ticket_missing_reason = None
+            if trip_kind == "Return":
+                rec.return_has_ticket, rec.return_ticket_file = _resolve_vr_ticket_values(
+                    return_ticket_needed, ret_has_ticket_raw, saved_ret_ticket_filename, existing_ret_ticket, is_draft=True,
+                )
             else:
-                rec.has_ticket = None
-                rec.ticket_file = None
-                rec.ticket_missing_reason = None
+                rec.return_has_ticket = None
+                rec.return_ticket_file = None
             rec.passenger_count = max(1, passenger_count)
             rec.passenger_names = passenger_names
             rec.is_emergency = is_emergency
@@ -1291,12 +1468,15 @@ def _form(req_id):
             flash(f"Draft {rec.req_no} saved.", "success")
             return redirect(url_for("vehicle_req.my_requests"))
 
-        if ticket_needed:
-            if has_ticket_raw not in ("1", "0"):
-                errors.append("Please select Yes or No for Travel Ticket.")
-            elif has_ticket_raw == "1":
-                if not existing_ticket and not saved_ticket_filename and not has_new_ticket:
-                    errors.append("Please upload the travel ticket.")
+        _validate_vr_ticket_leg(
+            onward_ticket_needed, has_ticket_raw, existing_ticket, saved_ticket_filename, has_new_ticket, errors,
+            label="Travel Ticket", upload_msg="Please upload the travel ticket.",
+        )
+        _validate_vr_ticket_leg(
+            return_ticket_needed, ret_has_ticket_raw, existing_ret_ticket, saved_ret_ticket_filename, has_new_ret_ticket,
+            errors, label="Return Travel Ticket",
+            upload_msg=("Please upload the travel ticket." if used_legacy_onward_for_return else "Please upload the return travel ticket."),
+        )
 
         if travel_date and reporting_time:
             travel_dt = datetime.combine(travel_date, reporting_time)
@@ -1382,26 +1562,18 @@ def _form(req_id):
         rec.return_pickup_location = return_pickup_location if return_required else None
         rec.return_destination = return_destination if return_required else None
         rec.return_transit_details = (return_transit_details or None) if return_required else None
-        if not ticket_needed:
-            rec.has_ticket = None
-            rec.ticket_file = None
-            rec.ticket_missing_reason = None
-        elif has_ticket_raw == "0":
-            rec.has_ticket = False
-            rec.ticket_file = None
-            rec.ticket_missing_reason = None
-        elif saved_ticket_filename or existing_ticket:
-            rec.has_ticket = True
-            rec.ticket_file = Path(saved_ticket_filename or existing_ticket).name
-            rec.ticket_missing_reason = None
-        elif existing_ticket:
-            rec.has_ticket = True
-            rec.ticket_file = Path(existing_ticket).name
-            rec.ticket_missing_reason = None
+        rec.has_ticket, rec.ticket_file = _resolve_vr_ticket_values(
+            onward_ticket_needed or used_legacy_onward_for_return,
+            has_ticket_raw, saved_ticket_filename, existing_ticket, is_draft=False,
+        )
+        rec.ticket_missing_reason = None
+        if trip_kind == "Return":
+            rec.return_has_ticket, rec.return_ticket_file = _resolve_vr_ticket_values(
+                return_ticket_needed, ret_has_ticket_raw, saved_ret_ticket_filename, existing_ret_ticket, is_draft=False,
+            )
         else:
-            rec.has_ticket = False
-            rec.ticket_file = None
-            rec.ticket_missing_reason = None
+            rec.return_has_ticket = None
+            rec.return_ticket_file = None
         rec.passenger_count = passenger_count
         rec.passenger_names = passenger_names
         rec.is_emergency = is_emergency
@@ -1466,6 +1638,7 @@ def _form(req_id):
                         body=f"{rec.applicant.name} ({rec.request_type}) requested a vehicle for {rec.travel_date:%d %b %Y} ({rec.pickup_location} -> {rec.destination}).",
                         include_link_in_email=False,
                     )
+        _notify_requestor_submitted(rec, editing=editing)
         _clear_session_draft(sid)
         db.session.commit()
         flash(f"Vehicle Requisition {rec.req_no} submitted.", "success")
@@ -1884,7 +2057,23 @@ def arrangement_email_action(token):
     view_url = f"{request.host_url.rstrip('/')}{url_for('vehicle_req.request_view', req_id=req.id)}"
 
     if req.status != "arranged_pending":
-        return render_template("approvals/email_action.html", already_decided=True, req_no=req.req_no, view_url=view_url)
+        decided_status = (
+            "approved" if req.status in ("arranged", "completed")
+            else ("returned" if req.status == "approved" else (req.status or "decided"))
+        )
+        task_stub = SimpleNamespace(
+            status=decided_status,
+            acted_by=req.arrangement_approved_by,
+            acted_at=req.arrangement_approved_at,
+            remarks="",
+        )
+        return render_template(
+            "approvals/email_action.html",
+            already_decided=True,
+            task=task_stub,
+            req_no=req.req_no,
+            view_url=view_url,
+        )
 
     if request.method == "POST":
         remarks = (request.form.get("remarks") or "").strip()
@@ -2020,6 +2209,13 @@ def masters(kind):
         "locations": (loc_model, loc_title, list(loc_fields) + [
             ("ticket_required", "Ticket Required", "bool", False),
         ]),
+        "personal-locations": (PersonalLocation, "Personal Pickup & drop locations", [
+            ("point_name", "Point / Station / Airport", "text", True),
+            ("city", "City", "text", False),
+            ("state", "State", "text", False),
+            ("location_type", "Type", ["Domestic", "Outstation"], True),
+            ("ticket_required", "Ticket Required", "bool", False),
+        ]),
         "round-trip-destinations": (RoundTripDestination, "Round Trip Destinations", [
             ("name", "Destination", "text", True),
             ("ticket_required", "Ticket Required", "bool", False),
@@ -2029,10 +2225,6 @@ def masters(kind):
             ("trip_type", "Trip Type", ["Single Trip", "Round Trip"], True),
             ("amount", "Amount (Rs.)", "int", True),
             ("remarks", "Remarks", "text", False),
-        ]),
-        "purposes": (VehiclePurpose, "Purpose types", [
-            ("name", "Purpose type", "text", True),
-            ("description", "Description", "text", False),
         ]),
     }
     model, title, fields = vr_masters.get(kind) or vr_masters.get(kind.replace("_", "-")) or abort(404)
